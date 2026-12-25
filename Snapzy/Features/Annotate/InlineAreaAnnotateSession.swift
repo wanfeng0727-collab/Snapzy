@@ -38,6 +38,7 @@ nonisolated enum InlineAreaKeyAction: Equatable {
   case passThrough
   case cancel
   case finish
+  case copyAndClose
   case copyCurrentImage
   case copyMagnifierColor
   case setMoveModifierActive(Bool)
@@ -492,6 +493,16 @@ final class InlineAreaAnnotateSession: ObservableObject {
       guard !isIntelligenceBusy else { return true }
       Task { await finish() }
       return true
+    case .copyAndClose:
+      guard !isIntelligenceBusy else { return true }
+      // Text editing keeps Return (newline / confirm); keyAction already
+      // passes through with a text responder, this covers annotation text
+      // editing whose responder is not an NSTextView.
+      guard state.editingTextAnnotationId == nil,
+            !windows.allObjects.contains(where: { PromptTextField.isEditing(in: $0) })
+      else { return false }
+      copyAndClose()
+      return true
     case .copyCurrentImage:
       if state.copyInteractiveTextSelection() {
         return true
@@ -704,7 +715,11 @@ final class InlineAreaAnnotateSession: ObservableObject {
       format: outputFormat,
       scaleFactor: Self.imageScale(renderedImage),
       emitCompletion: !pinToScreen,
-      context: context
+      context: context,
+      // Remember where the selection was so pinning rests on the captured
+      // rect instead of the screen center. selectionRect is desktop-local;
+      // the store keeps AppKit screen coordinates.
+      captureOrigin: selectionRect.map { screenRect(for: $0) }
     )
 
     if case .success = result {
@@ -723,6 +738,23 @@ final class InlineAreaAnnotateSession: ObservableObject {
     guard let image = AnnotateExporter.renderFinalImage(state: state) else { return }
     ClipboardHelper.copyImage(image)
     SoundManager.play("Pop")
+  }
+
+  /// Return key: copy the annotated selection and close the overlay.
+  /// Nothing is saved to disk and nothing is pinned; completing as
+  /// `.cancelled` keeps post-capture automation (copy + pin) from running
+  /// a second time on a file that does not exist.
+  func copyAndClose() {
+    guard phase == .annotating else { return }
+    stopIntelligence()
+    if let selectionRect, let crop = cropImage(for: selectionRect) {
+      self.selectionRect = crop.localRect
+      state.replaceSourceImagePreservingAnnotations(crop.image)
+    }
+    guard let image = AnnotateExporter.renderFinalImage(state: state) else { return }
+    ClipboardHelper.copyImage(image)
+    SoundManager.playScreenshotCapture()
+    complete(.failure(.cancelled))
   }
 
   private func cropImage(for localRect: CGRect) -> InlineAreaCrop? {
@@ -1039,7 +1071,9 @@ final class InlineAreaAnnotateSession: ObservableObject {
     }
 
     if matchesFinishShortcut(event) {
-      return .finish
+      // Return copies to the clipboard and closes — no pin, no saved file.
+      // Cmd+S above remains the save-and-route finish.
+      return .copyAndClose
     }
 
     if matchesCancelShortcut(event) {

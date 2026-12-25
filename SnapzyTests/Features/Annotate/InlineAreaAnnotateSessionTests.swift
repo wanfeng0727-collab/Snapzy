@@ -330,6 +330,31 @@ final class InlineAreaAnnotateSessionTests: XCTestCase {
     XCTAssertFalse(InlineAreaAnnotateSession.matchesCommandCopyShortcut(copyKeyUp))
   }
 
+  func testInlineKeyActionReturnCopiesAndClosesUnlessTextEditing() throws {
+    let returnKey = try makeKeyEvent(keyCode: 36, characters: "\r", flags: [])
+
+    XCTAssertEqual(
+      InlineAreaAnnotateSession.keyAction(
+        for: returnKey,
+        source: .local,
+        phase: .annotating,
+        hasTextResponder: false,
+        hasKeyWindow: true
+      ),
+      .copyAndClose
+    )
+    XCTAssertEqual(
+      InlineAreaAnnotateSession.keyAction(
+        for: returnKey,
+        source: .local,
+        phase: .annotating,
+        hasTextResponder: true,
+        hasKeyWindow: true
+      ),
+      .passThrough
+    )
+  }
+
   func testInlineShortcutMatchersPreserveFinishCancelAndMoveKeys() throws {
     let returnKey = try makeKeyEvent(keyCode: 36, characters: "\r", flags: [])
     let escapeKey = try makeKeyEvent(keyCode: 53, characters: "\u{1b}", flags: [])

@@ -155,7 +155,12 @@ private final class QuickAccessPinWindowController {
     // capture on monitor 2 the pointer usually drifts back to monitor 1.
     let screen = origin.flatMap(ScreenUtility.screen(containing:)) ?? ScreenUtility.activeScreen()
     let mode = QuickAccessPinZoomModeStore.shared.mode
-    let baseSize = QuickAccessPinWindowSizing.size(for: image.size, visibleSize: screen.visibleFrame.size, mode: mode)
+    // A pin with a known capture origin rests exactly where the shot was
+    // taken, at the selection's own size — no sizing-policy rescale (which
+    // enlarged small selections and shrank large ones around the center).
+    // Only origin-less pins (e.g. pinned from history) use the policy size.
+    let baseSize = origin?.size
+      ?? QuickAccessPinWindowSizing.size(for: image.size, visibleSize: screen.visibleFrame.size, mode: mode)
     state = QuickAccessPinWindowState(
       id: item.id,
       url: item.url,
@@ -166,12 +171,12 @@ private final class QuickAccessPinWindowController {
     )
 
     let restingSize = state.displaySize
-    let restingFrame = origin.map {
-      QuickAccessPinWindowSizing.frame(
-        size: restingSize,
-        centeredAt: CGPoint(x: $0.midX, y: $0.midY)
-      )
-    } ?? QuickAccessPinWindowSizing.centeredFrame(size: restingSize, on: screen)
+    // Origin known: rest on the captured rect itself (constrainedFrame below
+    // only nudges it back on-screen). The entrance flight then has nowhere
+    // to travel and makeFlight() falls back to a fade, which is the point:
+    // the pin simply stays where the selection was.
+    let restingFrame = origin
+      ?? QuickAccessPinWindowSizing.centeredFrame(size: restingSize, on: screen)
     let frame = QuickAccessPinWindowSizing.constrainedFrame(restingFrame, on: screen)
     window = QuickAccessPinWindow(contentRect: frame, state: state)
     state.onWindowResize = { [weak self] size, anchorFraction in
@@ -367,11 +372,12 @@ private final class QuickAccessPinWindowController {
     }
     let image = imageOverride ?? Self.loadImage(for: item)
     let screen = window.screen ?? ScreenUtility.activeScreen()
-    let baseSize = QuickAccessPinWindowSizing.size(
-      for: image.size,
-      visibleSize: screen.visibleFrame.size,
-      mode: state.zoomMode
-    )
+    let baseSize = CaptureOriginStore.shared.origin(for: item.url)?.size
+      ?? QuickAccessPinWindowSizing.size(
+        for: image.size,
+        visibleSize: screen.visibleFrame.size,
+        mode: state.zoomMode
+      )
     let newSize = state.update(
       url: item.url,
       image: image,
@@ -432,12 +438,9 @@ private final class QuickAccessPinWindowController {
     let image = NSImage(contentsOf: state.url)
     access.stop()
     if let image, image.size.width > 0, image.size.height > 0 {
-      let screen = window.screen ?? ScreenUtility.activeScreen()
-      let baseSize = QuickAccessPinWindowSizing.size(
-        for: image.size,
-        visibleSize: screen.visibleFrame.size,
-        mode: state.zoomMode
-      )
+      // Edit refresh keeps the pin's current size and place; re-running the
+      // sizing policy would rescale it around its center after every save.
+      let baseSize = state.baseSize
       let newSize = state.update(
         url: state.url,
         image: image,

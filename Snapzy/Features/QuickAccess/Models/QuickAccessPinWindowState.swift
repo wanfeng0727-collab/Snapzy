@@ -47,9 +47,13 @@ final class QuickAccessPinWindowState: ObservableObject {
   }
 
   var displaySize: CGSize {
-    zoomMode == .windowFollowsImage
-      ? Self.windowFollowsImageDisplaySize(baseSize: baseSize, zoomFactor: zoomFactor)
-      : baseSize
+    // At 100% the window is exactly the base size (for a fresh pin, the
+    // captured selection's own size) — the minimum-interactive floor in
+    // windowFollowsImageDisplaySize must not inflate a small selection.
+    if zoomMode == .windowFollowsImage, zoomFactor != 1 {
+      return Self.windowFollowsImageDisplaySize(baseSize: baseSize, zoomFactor: zoomFactor)
+    }
+    return baseSize
   }
 
   var imageDisplaySize: CGSize {
