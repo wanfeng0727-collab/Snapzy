@@ -26,7 +26,7 @@ final class InlineAreaAnnotateCoordinator {
     excludeOwnApplication: Bool = false,
     onComplete: @escaping (CaptureResult) -> Void
   ) {
-    closeActiveWindows()
+    closeActiveWindows(restoreFocus: false)
     let availableScreens = screens.filter { screen in
       guard let displayID = screen.displayID else { return false }
       return backdrops[displayID] != nil
@@ -36,7 +36,12 @@ final class InlineAreaAnnotateCoordinator {
       return
     }
 
-    previouslyActiveApplication = NSWorkspace.shared.frontmostApplication
+    if previouslyActiveApplication == nil {
+      let frontmost = NSWorkspace.shared.frontmostApplication
+      previouslyActiveApplication = frontmost?.processIdentifier == NSRunningApplication.current.processIdentifier
+        ? nil
+        : frontmost
+    }
     NSApp.activate(ignoringOtherApps: true)
 
     let wrappedOnComplete: (CaptureResult) -> Void = { [weak self] result in
@@ -112,7 +117,7 @@ final class InlineAreaAnnotateCoordinator {
     image: NSImage,
     onComplete: @escaping (CaptureResult) -> Void
   ) {
-    closeActiveWindows()
+    closeActiveWindows(restoreFocus: false)
     let screens = NSScreen.screens.filter { $0.displayID != nil }
     guard let primaryScreen = ScreenUtility.screen(containing: pinFrame) ?? screens.first,
           let primaryDisplayID = primaryScreen.displayID else {
@@ -124,7 +129,12 @@ final class InlineAreaAnnotateCoordinator {
       return
     }
 
-    previouslyActiveApplication = NSWorkspace.shared.frontmostApplication
+    if previouslyActiveApplication == nil {
+      let frontmost = NSWorkspace.shared.frontmostApplication
+      previouslyActiveApplication = frontmost?.processIdentifier == NSRunningApplication.current.processIdentifier
+        ? nil
+        : frontmost
+    }
     NSApp.activate(ignoringOtherApps: true)
 
     let wrappedOnComplete: (CaptureResult) -> Void = { [weak self] result in
@@ -206,14 +216,19 @@ final class InlineAreaAnnotateCoordinator {
     return context?.makeImage()
   }
 
-  private func closeActiveWindows() {
+  private func closeActiveWindows(restoreFocus: Bool = true) {
     let windows = activeWindows
     activeWindows.removeAll()
     for window in windows {
       window.close()
     }
-    previouslyActiveApplication?.activate(options: [])
-    previouslyActiveApplication = nil
+    // When a new session supersedes the old one, keep the recorded app:
+    // activating it here and immediately re-recording frontmost races and
+    // can record Snapzy itself, flashing its windows on completion.
+    if restoreFocus {
+      previouslyActiveApplication?.activate(options: [])
+      previouslyActiveApplication = nil
+    }
   }
 }
 

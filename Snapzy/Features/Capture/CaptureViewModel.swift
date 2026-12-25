@@ -269,11 +269,15 @@ final class ScreenCaptureViewModel: ObservableObject, KeyboardShortcutDelegate {
         $0.windowNumber == mainWindowNumber && $0.window.canBecomeKey
       } ?? liveEntries.last(where: { $0.window.canBecomeKey })
 
-      if let keyCandidate {
-        keyCandidate.window.makeKeyAndOrderFront(nil)
-      }
-
+      // Only steal key/front status back when Snapzy was the active app
+      // before the capture. Otherwise the windows were merely visible
+      // behind another app: orderFront above restores them in place, and
+      // makeKeyAndOrderFront here would flash e.g. the Settings window
+      // to the front after Return-copy-close / Esc.
       if shouldReactivateApp {
+        if let keyCandidate {
+          keyCandidate.window.makeKeyAndOrderFront(nil)
+        }
         NSApp.activate(ignoringOtherApps: true)
       }
 
