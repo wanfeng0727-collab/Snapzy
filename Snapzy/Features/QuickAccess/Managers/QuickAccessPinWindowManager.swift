@@ -543,9 +543,23 @@ private final class QuickAccessPinWindowController {
       },
       onEdit: { [weak self] in
         guard let self else { return }
-        // Reuses the Quick Access item when one owns the file; otherwise the
-        // URL path restores the persisted annotation session from its sidecar.
-        AnnotateManager.shared.openAnnotation(url: self.state.url)
+        // MSnip logic: the pin itself becomes the inline annotate session
+        // at its current frame — no separate editor window. Hide the pin
+        // while editing; on completion write-back has already landed on
+        // disk, so reload and re-show it in place (Esc: unchanged).
+        completeFlight()
+        let pinFrame = window.frame
+        window.orderOut(nil)
+        InlineAreaAnnotateCoordinator.shared.startPinnedEdit(
+          pinFrame: pinFrame,
+          url: state.url,
+          image: state.image
+        ) { [weak self] _ in
+          guard let self else { return }
+          reloadFromDisk()
+          window.orderFrontRegardless()
+          window.updateMousePassthrough()
+        }
       },
       onLockChanged: { [weak self] in
         self?.window.updateMousePassthrough()

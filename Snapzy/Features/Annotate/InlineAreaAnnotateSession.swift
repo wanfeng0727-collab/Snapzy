@@ -29,6 +29,16 @@ nonisolated enum InlineAreaAnnotatePhase {
   case annotating
 }
 
+/// Re-editing an existing pin in place (MSnip logic): the selection is the
+/// pin's current frame, the base image is the pin's own image (or the
+/// sidecar's un-baked original), and finishing writes back to the pin file
+/// instead of saving a new capture.
+struct InlineAreaPinnedEditContext {
+  let url: URL
+  let image: NSImage
+  let sessionData: AnnotationSessionData?
+}
+
 nonisolated enum InlineAreaKeyEventSource {
   case local
   case global
@@ -93,7 +103,10 @@ final class InlineAreaAnnotateSession: ObservableObject {
   private let outputFormat: ImageFormat
   private let defaults: UserDefaults
   private let context: CaptureContext
+  private let pinnedEdit: InlineAreaPinnedEditContext?
   private let onComplete: (CaptureResult) -> Void
+
+  var isPinnedEdit: Bool { pinnedEdit != nil }
   private let windows = NSHashTable<NSWindow>.weakObjects()
   private var localKeyMonitor: Any?
   private var globalKeyMonitor: Any?
@@ -142,6 +155,7 @@ final class InlineAreaAnnotateSession: ObservableObject {
     outputFormat: ImageFormat,
     defaults: UserDefaults = .standard,
     context: CaptureContext = .empty,
+    pinnedEdit: InlineAreaPinnedEditContext? = nil,
     prefetchedContentTask: ShareableContentPrefetchTask? = nil,
     excludeOwnApplication: Bool = false,
     onComplete: @escaping (CaptureResult) -> Void
@@ -157,6 +171,7 @@ final class InlineAreaAnnotateSession: ObservableObject {
     self.outputFormat = outputFormat
     self.defaults = defaults
     self.context = context
+    self.pinnedEdit = pinnedEdit
     self.onComplete = onComplete
     self.state = AnnotateState(
       defaults: defaults,
@@ -187,11 +202,15 @@ final class InlineAreaAnnotateSession: ObservableObject {
       }
     // Session always starts in `.selecting` — hide the real cursor for every display up
     // front; `beginAnnotating(with:)` shows it again once selection ends.
-    cursorHider.hide(displayIDs: Set(displays.map(\.displayID)))
-    startPointerTracking()
-    startWindowSelectionQuery(prefetchedContentTask: prefetchedContentTask, excludeOwnApplication: excludeOwnApplication)
-    if autoDetectElementUnderCursor {
-      SmartElementQueryService.shared.ensureAccessibilityPermission()
+    // A pinned re-edit skips selecting entirely (the pin frame is the
+    // selection), so no cursor hiding, pointer tracking, or window query.
+    if pinnedEdit == nil {
+      cursorHider.hide(displayIDs: Set(displays.map(\.displayID)))
+      startPointerTracking()
+      startWindowSelectionQuery(prefetchedContentTask: prefetchedContentTask, excludeOwnApplication: excludeOwnApplication)
+      if autoDetectElementUnderCursor {
+        SmartElementQueryService.shared.ensureAccessibilityPermission()
+      }
     }
     subscribeToSmartElementHighlights()
   }
@@ -367,6 +386,53 @@ final class InlineAreaAnnotateSession: ObservableObject {
     cursorHider.showAll()
   }
 
+  /// Pinned re-edit entry: the pin's current frame (AppKit screen
+  /// coordinates) becomes the selection and the pin image becomes the base,
+  /// restoring editable annotation layers from the sidecar when present —
+  /// the same restore AnnotateWindowController performs, minus the window.
+  func beginAnnotatingPinned(atScreenRect screenRect: CGRect) {
+    guard let pinnedEdit else { return }
+    let localRect = clampedSelectionRect(Self.localRect(for: screenRect, in: desktopFrame))
+    guard localRect.width > 5, localRect.height > 5 else {
+      complete(.failure(.cancelled))
+      return
+    }
+    selectionRect = localRect
+    if let sessionData = pinnedEdit.sessionData {
+      let image = NSImage(data: sessionData.originalImageData)
+        .map { AnnotateWindowController.restoredSessionImage($0, sourceLogicalSize: sessionData.sourceLogicalSize) }
+        ?? pinnedEdit.image
+      state.loadImage(image, url: pinnedEdit.url)
+      state.restoreEmbeddedImageAssets(from: sessionData.embeddedImageAssetsData)
+      state.annotations = sessionData.annotations
+      state.applyCanvasEffects(
+        sessionData.canvasEffects,
+        preferredSelectedCanvasPresetId: sessionData.selectedCanvasPresetId,
+        preferredPresetDirtyState: sessionData.isSelectedCanvasPresetDirty
+      )
+      state.cropRect = sessionData.cropRect
+      state.isCropActive = false
+      state.restoreBackgroundCutout(
+        isApplied: sessionData.isCutoutApplied,
+        cutoutImageData: sessionData.cutoutImageData,
+        didAutoApplyCrop: sessionData.didCutoutAutoApplyCrop,
+        autoAppliedCropRect: sessionData.cutoutAutoAppliedCropRect
+      )
+      state.restoreCropBaselineFootprints(sessionData.cropBaselineFootprints)
+      state.restoreImageAdjustments(sessionData.imageAdjustments)
+      if let combineSession = sessionData.combineSession {
+        state.restoreCombineSession(combineSession)
+      }
+      state.includesTranslationsInExport = !sessionData.excludesTranslationsFromExport
+    } else {
+      state.loadImage(pinnedEdit.image, url: pinnedEdit.url)
+    }
+    state.selectedTool = AnnotateToolPreference.initialTool(userDefaults: defaults)
+    phase = .annotating
+    stopPointerTracking()
+    cursorHider.showAll()
+  }
+
   /// Called by `InlineAreaAnnotateRootView` for every SwiftUI hover update; only feeds the
   /// diagnostics logged by `stopPointerTracking()`.
   func recordHoverEvent() {
@@ -431,7 +497,9 @@ final class InlineAreaAnnotateSession: ObservableObject {
   }
 
   func moveSelection(to localRect: CGRect, refreshImage: Bool) {
-    guard !isIntelligenceBusy else { return }
+    // Pinned re-edit: the selection is the pin itself; moving it would
+    // re-crop the desktop backdrop over the pin's own image.
+    guard !isPinnedEdit, !isIntelligenceBusy else { return }
     let clampedRect = clampedSelectionRect(localRect.standardized)
     guard refreshImage else {
       selectionRect = clampedRect
@@ -443,7 +511,7 @@ final class InlineAreaAnnotateSession: ObservableObject {
   }
 
   func resizeSelection(to localRect: CGRect, previousRect: CGRect) {
-    guard !isIntelligenceBusy else { return }
+    guard !isPinnedEdit, !isIntelligenceBusy else { return }
     let clampedRect = clampedSelectionRect(localRect.standardized)
     guard clampedRect.width > 5,
           clampedRect.height > 5,
@@ -695,9 +763,40 @@ final class InlineAreaAnnotateSession: ObservableObject {
     await finish(pinToScreen: true)
   }
 
+  /// Pinned re-edit completion: render and write back over the pin file
+  /// (atomic rename; the pin's file watcher refreshes it in place), persist
+  /// the editable sidecar, and close. No new capture file, no post-capture
+  /// automation, no second pin.
+  @discardableResult
+  private func writeBackPinnedEdit() -> Bool {
+    guard let pinnedEdit,
+          let renderedImage = AnnotateExporter.renderFinalImage(state: state),
+          let data = AnnotateExporter.imageData(from: renderedImage, for: pinnedEdit.url.pathExtension)
+    else { return false }
+    let access = SandboxFileAccessManager.shared.beginAccessingURL(pinnedEdit.url)
+    defer { access.stop() }
+    do {
+      try data.write(to: pinnedEdit.url, options: .atomic)
+    } catch {
+      DiagnosticLogger.shared.logError(.annotate, error, "Pinned edit write-back failed")
+      return false
+    }
+    persistCommittedSession(for: pinnedEdit.url)
+    return true
+  }
+
   private func finish(pinToScreen: Bool) async {
     guard phase == .annotating else { return }
     stopIntelligence()
+    if let pinnedEdit {
+      if writeBackPinnedEdit() {
+        SoundManager.playScreenshotCapture()
+        complete(.success(pinnedEdit.url))
+      } else {
+        complete(.failure(.captureFailed(L10n.ScreenCapture.failedToCropCapturedImage)))
+      }
+      return
+    }
     if let selectionRect, let crop = cropImage(for: selectionRect) {
       self.selectionRect = crop.localRect
       state.replaceSourceImagePreservingAnnotations(crop.image)
@@ -747,6 +846,15 @@ final class InlineAreaAnnotateSession: ObservableObject {
   func copyAndClose() {
     guard phase == .annotating else { return }
     stopIntelligence()
+    if isPinnedEdit {
+      // Return on a pin: keep the edits on the pin, copy, and close.
+      writeBackPinnedEdit()
+      guard let image = AnnotateExporter.renderFinalImage(state: state) else { return }
+      ClipboardHelper.copyImage(image)
+      SoundManager.playScreenshotCapture()
+      complete(.failure(.cancelled))
+      return
+    }
     if let selectionRect, let crop = cropImage(for: selectionRect) {
       self.selectionRect = crop.localRect
       state.replaceSourceImagePreservingAnnotations(crop.image)

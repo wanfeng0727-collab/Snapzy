@@ -101,6 +101,111 @@ final class InlineAreaAnnotateCoordinator {
     }
   }
 
+  /// MSnip-style pin re-edit: the pin turns back into an inline annotate
+  /// session at its own frame. The backdrop is transparent (the live
+  /// desktop shows through, dimmed outside the selection) because the base
+  /// image is the pin itself, not a frozen screen capture. The caller hides
+  /// the pin window first and re-shows it from `onComplete`.
+  func startPinnedEdit(
+    pinFrame: NSRect,
+    url: URL,
+    image: NSImage,
+    onComplete: @escaping (CaptureResult) -> Void
+  ) {
+    closeActiveWindows()
+    let screens = NSScreen.screens.filter { $0.displayID != nil }
+    guard let primaryScreen = ScreenUtility.screen(containing: pinFrame) ?? screens.first,
+          let primaryDisplayID = primaryScreen.displayID else {
+      onComplete(.failure(.noDisplayFound))
+      return
+    }
+    guard let transparent = Self.transparentCGImage() else {
+      onComplete(.failure(.captureFailed(L10n.ScreenCapture.failedToCropCapturedImage)))
+      return
+    }
+
+    previouslyActiveApplication = NSWorkspace.shared.frontmostApplication
+    NSApp.activate(ignoringOtherApps: true)
+
+    let wrappedOnComplete: (CaptureResult) -> Void = { [weak self] result in
+      guard let self else {
+        onComplete(result)
+        return
+      }
+      self.previouslyActiveApplication?.activate(options: [])
+      self.previouslyActiveApplication = nil
+      onComplete(result)
+    }
+
+    let desktopFrame = InlineAreaAnnotateSession.desktopFrame(for: screens.map(\.frame))
+    let displays = screens.compactMap { screen -> InlineAreaAnnotateDisplay? in
+      guard let displayID = screen.displayID else { return nil }
+      return InlineAreaAnnotateDisplay(
+        displayID: displayID,
+        screenFrame: screen.frame,
+        localFrame: InlineAreaAnnotateSession.localFrame(for: screen.frame, in: desktopFrame),
+        controlInsets: InlineAreaControlInsets(screen: screen),
+        backdropImage: NSImage(cgImage: transparent, size: screen.frame.size),
+        backdropCGImage: transparent
+      )
+    }
+    let frozenSession = FrozenAreaCaptureSession.fromSnapshots(screens.compactMap { screen in
+      screen.displayID.map { displayID in
+        FrozenDisplaySnapshot(
+          displayID: displayID,
+          screenFrame: screen.frame,
+          scaleFactor: screen.backingScaleFactor,
+          colorSpaceName: nil,
+          image: transparent
+        )
+      }
+    })
+    let session = InlineAreaAnnotateSession(
+      primaryDisplayID: primaryDisplayID,
+      desktopFrame: desktopFrame,
+      displays: displays,
+      frozenSession: frozenSession,
+      saveDirectory: url.deletingLastPathComponent(),
+      outputFormat: .png,
+      pinnedEdit: InlineAreaPinnedEditContext(
+        url: url,
+        image: image,
+        sessionData: AnnotationSessionStore.shared.load(for: url)
+      ),
+      onComplete: wrappedOnComplete
+    )
+
+    let windows = displays.map { display in
+      InlineAreaAnnotatePanel(display: display, session: session)
+    }
+    activeWindows = windows
+    for window in windows {
+      window.onClose = { [weak self, weak window] in
+        guard let self, let window else { return }
+        self.activeWindows.removeAll { $0 === window }
+      }
+      session.attach(window: window)
+      window.orderFrontRegardless()
+      if window.displayID == primaryDisplayID {
+        window.makeKey()
+      }
+    }
+    session.beginAnnotatingPinned(atScreenRect: pinFrame)
+  }
+
+  private static func transparentCGImage() -> CGImage? {
+    let context = CGContext(
+      data: nil,
+      width: 1,
+      height: 1,
+      bitsPerComponent: 8,
+      bytesPerRow: 4,
+      space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )
+    return context?.makeImage()
+  }
+
   private func closeActiveWindows() {
     let windows = activeWindows
     activeWindows.removeAll()
@@ -270,10 +375,11 @@ private struct InlineAreaAnnotateRootView: View {
         if let desktopRect, let viewportRect {
           if session.phase == .annotating {
             annotateSurface(rect: viewportRect, usesBackdropPreview: isSelectionPreviewing)
-            if session.isMoveModifierActive, !session.isIntelligenceBusy {
+            // Pinned re-edit: selection is fixed to the pin frame.
+            if session.isMoveModifierActive, !session.isIntelligenceBusy, !session.isPinnedEdit {
               spaceMoveHitArea(rect: viewportRect, desktopRect: desktopRect)
             }
-            if !session.isIntelligenceBusy {
+            if !session.isIntelligenceBusy, !session.isPinnedEdit {
               resizeHandles(rect: viewportRect, desktopRect: desktopRect)
             }
             if session.controlDisplayID(for: desktopRect) == display.displayID {
