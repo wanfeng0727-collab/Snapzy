@@ -397,20 +397,20 @@ final class QuickAccessCoreTests: XCTestCase {
     XCTAssertEqual(store.mode, .inverted)
   }
 
-  func testQuickAccessPinZoomModeStore_defaultsToFixedViewportAndPersistsExplicitSelection() {
+  func testQuickAccessPinZoomModeStore_defaultsToWindowFollowsImageAndPersistsExplicitSelection() {
     let suiteName = "QuickAccessPinZoomModeStoreTests-\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suiteName)!
     defer { defaults.removePersistentDomain(forName: suiteName) }
     let store = QuickAccessPinZoomModeStore(defaults: defaults)
     Self.retainedPinZoomModeStores.append(store)
-    XCTAssertEqual(store.mode, .fixedViewport)
-    store.setMode(.windowFollowsImage)
+    XCTAssertEqual(store.mode, .windowFollowsImage)
+    store.setMode(.fixedViewport)
     let reloadedStore = QuickAccessPinZoomModeStore(defaults: defaults)
     Self.retainedPinZoomModeStores.append(reloadedStore)
-    XCTAssertEqual(reloadedStore.mode, .windowFollowsImage)
+    XCTAssertEqual(reloadedStore.mode, .fixedViewport)
   }
 
-  func testQuickAccessPinWindowState_defaultsToFixedViewport() {
+  func testQuickAccessPinWindowState_defaultsToWindowFollowsImage() {
     let image = NSImage(size: CGSize(width: 400, height: 300))
     let state = QuickAccessPinWindowState(
       id: UUID(),
@@ -421,7 +421,7 @@ final class QuickAccessCoreTests: XCTestCase {
     )
     Self.retainedPinWindowStates.append(state)
 
-    XCTAssertEqual(state.zoomMode, .fixedViewport)
+    XCTAssertEqual(state.zoomMode, .windowFollowsImage)
   }
 
   func testQuickAccessDragMonitorView_scopesScrollEventsToCardBounds() {
@@ -592,7 +592,7 @@ final class QuickAccessCoreTests: XCTestCase {
     )
     state.setZoomMode(.fixedViewport, baseSize: fixedSize)
 
-    XCTAssertEqual(state.zoomMode, .fixedViewport)
+    XCTAssertEqual(state.zoomMode, .windowFollowsImage)
     XCTAssertEqual(state.zoomFactor, 1, accuracy: 0.001)
     XCTAssertEqual(state.panOffset, .zero)
     XCTAssertEqual(state.displaySize, fixedSize)

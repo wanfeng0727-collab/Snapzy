@@ -131,6 +131,7 @@ final class QuickAccessPinImageScrollView: NSScrollView {
       }
 
       applyViewport(magnification: magnification, panOffset: panOffset)
+      updateImageContentsScale()
     }
   }
 
@@ -176,15 +177,12 @@ final class QuickAccessPinImageScrollView: NSScrollView {
       return .magnify
     }
     guard modifiers.isEmpty else { return .reject("modifiers") }
-    if zoomMode == .windowFollowsImage {
-      guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX), abs(event.scrollingDeltaY) > 0 else {
-        return .reject("horizontalOrZeroDelta")
-      }
-      return .magnify
+    // Two-finger swipe resizes the pin (same as pinch) instead of panning
+    // a magnified image inside a fixed window, which looked blurry.
+    guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX), abs(event.scrollingDeltaY) > 0 else {
+      return .reject("horizontalOrZeroDelta")
     }
-    guard event.hasPreciseScrollingDeltas else { return .reject("nonPrecise") }
-    guard contentOverflowsViewport else { return .reject("noOverflow") }
-    return .pan
+    return .magnify
   }
 
   func applyScrollPan(for _: NSEvent, performPan: () -> Void) {
@@ -328,12 +326,11 @@ final class QuickAccessPinImageScrollView: NSScrollView {
       setMagnification(target, centeredAt: point)
     }
     publishViewportChange()
-    if zoomMode == .windowFollowsImage {
-      if window == nil {
-        stateResizeRequest?(displaySizeForZoom(target), liveAnchorFraction(windowPoint: windowPoint))
-      } else {
-        performWindowResizingZoom(target: target, contentPoint: point, windowPoint: windowPoint)
-      }
+    updateImageContentsScale()
+    if window == nil {
+      stateResizeRequest?(displaySizeForZoom(target), liveAnchorFraction(windowPoint: windowPoint))
+    } else {
+      performWindowResizingZoom(target: target, contentPoint: point, windowPoint: windowPoint)
     }
   }
 
@@ -387,6 +384,24 @@ final class QuickAccessPinImageScrollView: NSScrollView {
       x: frame.width > 0 ? pointInWindow.x / frame.width : 0.5,
       y: frame.height > 0 ? pointInWindow.y / frame.height : 0.5
     )
+  }
+
+  /// Rasterize the document at backing scale x magnification so pinch /
+  /// swipe resizing redraws from the full-resolution image instead of
+  /// stretching a 1x bitmap (the blur seen while two-finger scrolling).
+  func updateImageContentsScale() {
+    let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+    imageView.wantsLayer = true
+    let scale = backing * max(magnification, 0.01)
+    if imageView.layer?.contentsScale != scale {
+      imageView.layer?.contentsScale = scale
+      imageView.needsDisplay = true
+    }
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    updateImageContentsScale()
   }
 
   private func publishViewportChange() {

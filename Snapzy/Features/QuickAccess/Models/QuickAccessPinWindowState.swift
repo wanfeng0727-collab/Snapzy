@@ -50,7 +50,7 @@ final class QuickAccessPinWindowState: ObservableObject {
     // At 100% the window is exactly the base size (for a fresh pin, the
     // captured selection's own size) — the minimum-interactive floor in
     // windowFollowsImageDisplaySize must not inflate a small selection.
-    if zoomMode == .windowFollowsImage, zoomFactor != 1 {
+    if zoomFactor != 1 {
       return Self.windowFollowsImageDisplaySize(baseSize: baseSize, zoomFactor: zoomFactor)
     }
     return baseSize
@@ -94,7 +94,7 @@ final class QuickAccessPinWindowState: ObservableObject {
   func resetZoom() {
     zoomFactor = 1
     panOffset = .zero
-    if zoomMode == .windowFollowsImage { onWindowResize?(baseSize, CGPoint(x: 0.5, y: 0.5)) }
+    onWindowResize?(baseSize, CGPoint(x: 0.5, y: 0.5))
   }
 
   @discardableResult
@@ -125,9 +125,7 @@ final class QuickAccessPinWindowState: ObservableObject {
     guard factor.isFinite else { return }
     zoomFactor = clampedZoomFactor(factor)
     panOffset = clampedPanOffset(panOffset)
-    if zoomMode == .windowFollowsImage {
-      onWindowResize?(displaySize, CGPoint(x: 0.5, y: 0.5))
-    }
+onWindowResize?(displaySize, CGPoint(x: 0.5, y: 0.5))
   }
 
   func updateViewport(magnification: CGFloat, panOffset: CGPoint) {
