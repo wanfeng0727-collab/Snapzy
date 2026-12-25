@@ -386,3 +386,5 @@ struct PinWindowDragExclusionRepresentable: NSViewRepresentable {
     nsView.isHidden = !isActive
   }
 }
+
+// custom build trigger
