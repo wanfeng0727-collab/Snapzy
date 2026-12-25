@@ -1,0 +1,333 @@
+diff --git a/.github/workflows/build-custom.yml b/.github/workflows/build-custom.yml
+new file mode 100644
+index 0000000..c0ff831
+--- /dev/null
++++ b/.github/workflows/build-custom.yml
+@@ -0,0 +1,59 @@
++name: Build Custom Snapzy
++
++on:
++  workflow_dispatch:
++  push:
++    branches: [master]
++    paths:
++      - 'Snapzy/**'
++      - '.github/workflows/build-custom.yml'
++
++jobs:
++  build:
++    runs-on: macos-15
++    timeout-minutes: 60
++    steps:
++      - name: Checkout
++        uses: actions/checkout@v7
++
++      - name: Setup Xcode
++        uses: maxim-lobanov/setup-xcode@v1
++        with:
++          xcode-version: '26.2'
++
++      - name: Reset SwiftPM artifact cache
++        run: rm -rf "$HOME/Library/Caches/org.swift.swiftpm/artifacts"
++
++      - name: Resolve Swift packages
++        run: bash scripts/resolve-swift-packages-with-retry.sh build/DerivedData
++
++      - name: Build Release arm64
++        run: |
++          set -euo pipefail
++          mkdir -p build
++          xcodebuild \
++            -project Snapzy.xcodeproj \
++            -scheme Snapzy \
++            -configuration Release \
++            -derivedDataPath build/DerivedData \
++            CODE_SIGN_IDENTITY="" \
++            CODE_SIGNING_REQUIRED=NO \
++            CODE_SIGNING_ALLOWED=NO \
++            ARCHS="arm64" \
++            ONLY_ACTIVE_ARCH=NO \
++            build
++
++      - name: Package app
++        run: |
++          set -euo pipefail
++          APP="build/DerivedData/Build/Products/Release/Snapzy.app"
++          test -d "$APP"
++          codesign --force --deep --sign - "$APP"
++          ditto -c -k --keepParent "$APP" Snapzy-custom.zip
++          ls -lh Snapzy-custom.zip
++
++      - name: Upload artifact
++        uses: actions/upload-artifact@v4
++        with:
++          name: Snapzy-custom
++          path: Snapzy-custom.zip
+diff --git a/Snapzy/Features/Annotate/InlineAreaAnnotateSession.swift b/Snapzy/Features/Annotate/InlineAreaAnnotateSession.swift
+index e394801..45d38c1 100644
+--- a/Snapzy/Features/Annotate/InlineAreaAnnotateSession.swift
++++ b/Snapzy/Features/Annotate/InlineAreaAnnotateSession.swift
+@@ -939,8 +939,10 @@ final class InlineAreaAnnotateSession: ObservableObject {
+   }
+ 
+   private func persistCommittedSession(for url: URL) {
+-    guard AnnotationSessionStore.shared.shouldPersist(for: url),
+-          let sourceImage = state.sourceImage,
++    // Always persist the editable session, even when history is off: the
++    // pinned result must stay re-editable from its pin window, and the pin
++    // flow runs with no Quick Access card / history record to lean on.
++    guard let sourceImage = state.sourceImage,
+           let originalImageData = AnnotateExporter.imageData(from: sourceImage, for: "png") else {
+       return
+     }
+diff --git a/Snapzy/Features/Annotate/InlineAreaAnnotateWindow.swift b/Snapzy/Features/Annotate/InlineAreaAnnotateWindow.swift
+index 2ce5191..e173c17 100644
+--- a/Snapzy/Features/Annotate/InlineAreaAnnotateWindow.swift
++++ b/Snapzy/Features/Annotate/InlineAreaAnnotateWindow.swift
+@@ -1847,7 +1847,15 @@ private struct InlineAreaControlDeck<MoveGesture: Gesture>: View {
+             selectedTool: session.state.selectedTool,
+             suppressSelection: session.state.isInteractiveTextSelectionActive
+           ) { tool in
+-            session.state.activateTool(tool)
++            // MSnip-style toggle: tapping the active tool again collapses its
++            // properties bar and returns to selection; tapping any other tool
++            // switches as before. `.selection` itself never toggles.
++            if tool != .selection, session.state.selectedTool == tool {
++              session.state.activateTool(.selection)
++              session.state.deselectAnnotation()
++            } else {
++              session.state.activateTool(tool)
++            }
+           }
+         }
+ 
+diff --git a/Snapzy/Features/Annotate/Managers/AnnotateWindowController.swift b/Snapzy/Features/Annotate/Managers/AnnotateWindowController.swift
+index 07de03d..e08067f 100644
+--- a/Snapzy/Features/Annotate/Managers/AnnotateWindowController.swift
++++ b/Snapzy/Features/Annotate/Managers/AnnotateWindowController.swift
+@@ -1118,8 +1118,7 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
+         self.state.markAsSaved()
+         SoundManager.play("Pop")
+         // Persist a sidecar keyed to the exported file so it stays re-editable (combine
+-        // session included) when reopened. Gated by AnnotationSessionStore.shouldPersist
+-        // (history enabled or an existing record) — same semantics as annotation saves.
++        // session included) when reopened — same semantics as annotation saves.
+         if let snapshot = self.makeSessionSnapshot() {
+           Self.persistCommittedSession(snapshot, for: url)
+         }
+@@ -1476,17 +1475,17 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
+ 
+   @MainActor
+   private static func persistCommittedSession(_ snapshot: AnnotationSessionData?, for sourceURL: URL) {
+-    guard let snapshot,
+-          AnnotationSessionStore.shared.shouldPersist(for: sourceURL) else { return }
++    // Always persist, even when history is off: a pinned capture edited from
++    // its pin window has no history record, and the next edit must restore
++    // this session instead of treating the flattened file as the original.
++    guard let snapshot else { return }
+     AnnotationSessionStore.shared.persist(snapshot, for: sourceURL)
+   }
+ 
+   /// Off-main variant for background save flows: the multi-MB sidecar package write
+-  /// runs on the calling queue; only the cheap shouldPersist check hops to main.
++  /// runs on the calling queue instead of the main thread.
+   nonisolated private static func persistCommittedSessionOffMain(_ snapshot: AnnotationSessionData?, for sourceURL: URL) async {
+     guard let snapshot else { return }
+-    let shouldPersist = await MainActor.run { AnnotationSessionStore.shared.shouldPersist(for: sourceURL) }
+-    guard shouldPersist else { return }
+     _ = await AnnotationSessionStore.shared.persistOffMain(snapshot, for: sourceURL)
+   }
+ }
+diff --git a/Snapzy/Features/QuickAccess/Components/QuickAccessPinWindowView.swift b/Snapzy/Features/QuickAccess/Components/QuickAccessPinWindowView.swift
+index 9f5ce01..6d02457 100644
+--- a/Snapzy/Features/QuickAccess/Components/QuickAccessPinWindowView.swift
++++ b/Snapzy/Features/QuickAccess/Components/QuickAccessPinWindowView.swift
+@@ -12,6 +12,7 @@ struct QuickAccessPinWindowView: View {
+   @ObservedObject var state: QuickAccessPinWindowState
+ 
+   let onClose: () -> Void
++  let onEdit: () -> Void
+   let onLockChanged: () -> Void
+ 
+   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+@@ -92,12 +93,20 @@ struct QuickAccessPinWindowView: View {
+   private var unlockedControls: some View {
+     ZStack {
+       interactiveRegion(
+-        chromeButton(
+-          systemName: "xmark",
+-          help: L10n.PreferencesQuickAccess.unpinAction,
+-          isRevealed: unlockedChromeIsRevealed,
+-          action: onClose
+-        ),
++        HStack(spacing: 8) {
++          chromeButton(
++            systemName: "xmark",
++            help: L10n.PreferencesQuickAccess.unpinAction,
++            isRevealed: unlockedChromeIsRevealed,
++            action: onClose
++          )
++          chromeButton(
++            systemName: "pencil",
++            help: L10n.AnnotateUI.modeAnnotate,
++            isRevealed: unlockedChromeIsRevealed,
++            action: onEdit
++          )
++        },
+         isExcluded: unlockedChromeIsRevealed
+       )
+       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+diff --git a/Snapzy/Features/QuickAccess/Managers/QuickAccessPinWindowManager.swift b/Snapzy/Features/QuickAccess/Managers/QuickAccessPinWindowManager.swift
+index 2bd13df..e566362 100644
+--- a/Snapzy/Features/QuickAccess/Managers/QuickAccessPinWindowManager.swift
++++ b/Snapzy/Features/QuickAccess/Managers/QuickAccessPinWindowManager.swift
+@@ -135,6 +135,14 @@ private final class QuickAccessPinWindowController {
+   /// captured region: a pin whose resting size matches its capture has nowhere to travel, while the
+   /// card sits in a corner and always gives the flight somewhere to come from.
+   private let entranceOrigin: CGRect?
++  /// Watches the pinned file so an edit saved from the Annotate window (opened
++  /// via the pin's pencil button) refreshes the pin in place. The editor's
++  /// thumbnail push only reaches Quick Access items; a transient pin created
++  /// straight from a capture URL is not one, so the file itself is the signal.
++  // nonisolated(unsafe): only touched on the main actor; cancelled from
++  // close()/window.onClosed (see #668 for why there is no deinit cleanup).
++  private nonisolated(unsafe) var fileWatcher: DispatchSourceFileSystemObject?
++  private nonisolated(unsafe) var reloadWorkItem: DispatchWorkItem?
+ 
+   init(item: QuickAccessItem, entranceFrom: NSRect? = nil, protectedURL: URL? = nil) {
+     id = item.id
+@@ -175,6 +183,7 @@ private final class QuickAccessPinWindowController {
+     }
+     window.onClosed = { [weak self] in
+       guard let self else { return }
++      stopWatchingFile()
+       if let protectedURL = self.protectedURL {
+         CaptureFileLifetime.shared.release(protectedURL)
+         self.protectedURL = nil
+@@ -184,6 +193,7 @@ private final class QuickAccessPinWindowController {
+       onClose = nil
+       completion?()
+     }
++    startWatchingFile()
+   }
+ 
+   func show() {
+@@ -347,6 +357,7 @@ private final class QuickAccessPinWindowController {
+ 
+   @discardableResult
+   func update(item: QuickAccessItem, imageOverride: NSImage? = nil) -> Bool {
++    let urlChanged = item.url != state.url
+     let nextURL = TempCaptureManager.shared.isTempFile(item.url) ? item.url : nil
+     if nextURL != protectedURL {
+       if let nextURL, !CaptureFileLifetime.shared.retain(nextURL) { return false }
+@@ -368,9 +379,77 @@ private final class QuickAccessPinWindowController {
+       baseSize: baseSize
+     )
+     resize(to: newSize, animated: false)
++    if urlChanged {
++      startWatchingFile()
++    }
+     return true
+   }
+ 
++  // MARK: - File watching (edit refresh)
++
++  private func startWatchingFile() {
++    stopWatchingFile()
++    let descriptor = open(state.url.path, O_EVTONLY)
++    guard descriptor >= 0 else { return }
++    let source = DispatchSource.makeFileSystemObjectSource(
++      fileDescriptor: descriptor,
++      eventMask: [.write, .extend, .rename, .delete, .revoke],
++      queue: .main
++    )
++    source.setEventHandler { [weak self] in
++      // The editor saves atomically (temp file renamed over the original), so
++      // the watched inode is replaced: schedule a reload, which re-arms the
++      // watcher on the new file.
++      self?.scheduleReloadFromDisk()
++    }
++    source.setCancelHandler {
++      Darwin.close(descriptor)
++    }
++    fileWatcher = source
++    source.resume()
++  }
++
++  private func stopWatchingFile() {
++    reloadWorkItem?.cancel()
++    reloadWorkItem = nil
++    fileWatcher?.cancel()
++    fileWatcher = nil
++  }
++
++  private func scheduleReloadFromDisk() {
++    reloadWorkItem?.cancel()
++    let workItem = DispatchWorkItem { [weak self] in
++      self?.reloadFromDisk()
++    }
++    reloadWorkItem = workItem
++    // Let the atomic rename + sidecar write settle before reading the file.
++    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: workItem)
++  }
++
++  private func reloadFromDisk() {
++    reloadWorkItem = nil
++    let access = SandboxFileAccessManager.shared.beginAccessingURL(state.url)
++    let image = NSImage(contentsOf: state.url)
++    access.stop()
++    if let image, image.size.width > 0, image.size.height > 0 {
++      let screen = window.screen ?? ScreenUtility.activeScreen()
++      let baseSize = QuickAccessPinWindowSizing.size(
++        for: image.size,
++        visibleSize: screen.visibleFrame.size,
++        mode: state.zoomMode
++      )
++      let newSize = state.update(
++        url: state.url,
++        image: image,
++        thumbnail: QuickAccessManager.cgScaleThumbnail(image, maxSize: 200),
++        baseSize: baseSize
++      )
++      resize(to: newSize, animated: false)
++    }
++    // Re-arm on the (possibly replaced) file; no-ops if it is gone.
++    startWatchingFile()
++  }
++
+   /// Dismiss the pin along the path it came from. A close that arrives mid-entrance lands the pin
+   /// first, so the exit always starts from the resting frame rather than from somewhere inside the
+   /// travel.
+@@ -378,6 +457,7 @@ private final class QuickAccessPinWindowController {
+     // A second close while a pin is already on its way out would land it and send it off again, which
+     // is exactly the flicker a mashed Esc or a double click on the close button would show.
+     guard !isLeaving else { return }
++    stopWatchingFile()
+     completeFlight()
+     flightLease = self
+     guard let flight = makeFlight() else {
+@@ -458,6 +538,12 @@ private final class QuickAccessPinWindowController {
+       onClose: { [weak self] in
+         self?.handleUserClose()
+       },
++      onEdit: { [weak self] in
++        guard let self else { return }
++        // Reuses the Quick Access item when one owns the file; otherwise the
++        // URL path restores the persisted annotation session from its sidecar.
++        AnnotateManager.shared.openAnnotation(url: self.state.url)
++      },
+       onLockChanged: { [weak self] in
+         self?.window.updateMousePassthrough()
+       }
+diff --git a/SnapzyTests/Features/QuickAccess/QuickAccessCoreTests.swift b/SnapzyTests/Features/QuickAccess/QuickAccessCoreTests.swift
+index 04410ff..95948d2 100644
+--- a/SnapzyTests/Features/QuickAccess/QuickAccessCoreTests.swift
++++ b/SnapzyTests/Features/QuickAccess/QuickAccessCoreTests.swift
+@@ -1358,6 +1358,7 @@ final class QuickAccessCoreTests: XCTestCase {
+       rootView: QuickAccessPinWindowView(
+         state: state,
+         onClose: {},
++        onEdit: {},
+         onLockChanged: {}
+       )
+     )

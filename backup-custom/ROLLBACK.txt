@@ -1,0 +1,15 @@
+Snapzy backup and rollback (2026-12-25)
+
+Backups on Desktop:
+- Snapzy-original-backup.app  (the working Snapzy 2.3.4 before custom build)
+- snapzy-prefs-current-backup.plist  (current settings: no save, auto-copy, pin in place, Cmd+2 inline annotate)
+- snapzy-prefs-backup-20261225-203152.plist  (settings before the first customization)
+
+Rollback if the custom build misbehaves:
+1. Quit Snapzy (menu bar icon > Quit).
+2. Delete /Applications/Snapzy.app (move to Trash).
+3. Copy Snapzy-original-backup.app back to /Applications and rename to Snapzy.app.
+4. If settings are wrong: quit Snapzy, copy snapzy-prefs-current-backup.plist to
+   ~/Library/Preferences/com.trongduong.snapzy.plist (replace), reopen Snapzy.
+5. Screen Recording permission may need re-granting in
+   System Settings > Privacy & Security > Screen Recording.
