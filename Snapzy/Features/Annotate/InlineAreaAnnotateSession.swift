@@ -939,8 +939,10 @@ final class InlineAreaAnnotateSession: ObservableObject {
   }
 
   private func persistCommittedSession(for url: URL) {
-    guard AnnotationSessionStore.shared.shouldPersist(for: url),
-          let sourceImage = state.sourceImage,
+    // Always persist the editable session, even when history is off: the
+    // pinned result must stay re-editable from its pin window, and the pin
+    // flow runs with no Quick Access card / history record to lean on.
+    guard let sourceImage = state.sourceImage,
           let originalImageData = AnnotateExporter.imageData(from: sourceImage, for: "png") else {
       return
     }

@@ -1847,7 +1847,15 @@ private struct InlineAreaControlDeck<MoveGesture: Gesture>: View {
             selectedTool: session.state.selectedTool,
             suppressSelection: session.state.isInteractiveTextSelectionActive
           ) { tool in
-            session.state.activateTool(tool)
+            // MSnip-style toggle: tapping the active tool again collapses its
+            // properties bar and returns to selection; tapping any other tool
+            // switches as before. `.selection` itself never toggles.
+            if tool != .selection, session.state.selectedTool == tool {
+              session.state.activateTool(.selection)
+              session.state.deselectAnnotation()
+            } else {
+              session.state.activateTool(tool)
+            }
           }
         }
 

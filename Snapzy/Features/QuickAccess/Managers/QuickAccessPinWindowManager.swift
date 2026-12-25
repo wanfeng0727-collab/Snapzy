@@ -135,6 +135,14 @@ private final class QuickAccessPinWindowController {
   /// captured region: a pin whose resting size matches its capture has nowhere to travel, while the
   /// card sits in a corner and always gives the flight somewhere to come from.
   private let entranceOrigin: CGRect?
+  /// Watches the pinned file so an edit saved from the Annotate window (opened
+  /// via the pin's pencil button) refreshes the pin in place. The editor's
+  /// thumbnail push only reaches Quick Access items; a transient pin created
+  /// straight from a capture URL is not one, so the file itself is the signal.
+  // nonisolated(unsafe): only touched on the main actor; cancelled from
+  // close()/window.onClosed (see #668 for why there is no deinit cleanup).
+  private nonisolated(unsafe) var fileWatcher: DispatchSourceFileSystemObject?
+  private nonisolated(unsafe) var reloadWorkItem: DispatchWorkItem?
 
   init(item: QuickAccessItem, entranceFrom: NSRect? = nil, protectedURL: URL? = nil) {
     id = item.id
@@ -175,6 +183,7 @@ private final class QuickAccessPinWindowController {
     }
     window.onClosed = { [weak self] in
       guard let self else { return }
+      stopWatchingFile()
       if let protectedURL = self.protectedURL {
         CaptureFileLifetime.shared.release(protectedURL)
         self.protectedURL = nil
@@ -184,6 +193,7 @@ private final class QuickAccessPinWindowController {
       onClose = nil
       completion?()
     }
+    startWatchingFile()
   }
 
   func show() {
@@ -347,6 +357,7 @@ private final class QuickAccessPinWindowController {
 
   @discardableResult
   func update(item: QuickAccessItem, imageOverride: NSImage? = nil) -> Bool {
+    let urlChanged = item.url != state.url
     let nextURL = TempCaptureManager.shared.isTempFile(item.url) ? item.url : nil
     if nextURL != protectedURL {
       if let nextURL, !CaptureFileLifetime.shared.retain(nextURL) { return false }
@@ -368,7 +379,75 @@ private final class QuickAccessPinWindowController {
       baseSize: baseSize
     )
     resize(to: newSize, animated: false)
+    if urlChanged {
+      startWatchingFile()
+    }
     return true
+  }
+
+  // MARK: - File watching (edit refresh)
+
+  private func startWatchingFile() {
+    stopWatchingFile()
+    let descriptor = open(state.url.path, O_EVTONLY)
+    guard descriptor >= 0 else { return }
+    let source = DispatchSource.makeFileSystemObjectSource(
+      fileDescriptor: descriptor,
+      eventMask: [.write, .extend, .rename, .delete, .revoke],
+      queue: .main
+    )
+    source.setEventHandler { [weak self] in
+      // The editor saves atomically (temp file renamed over the original), so
+      // the watched inode is replaced: schedule a reload, which re-arms the
+      // watcher on the new file.
+      self?.scheduleReloadFromDisk()
+    }
+    source.setCancelHandler {
+      Darwin.close(descriptor)
+    }
+    fileWatcher = source
+    source.resume()
+  }
+
+  private func stopWatchingFile() {
+    reloadWorkItem?.cancel()
+    reloadWorkItem = nil
+    fileWatcher?.cancel()
+    fileWatcher = nil
+  }
+
+  private func scheduleReloadFromDisk() {
+    reloadWorkItem?.cancel()
+    let workItem = DispatchWorkItem { [weak self] in
+      self?.reloadFromDisk()
+    }
+    reloadWorkItem = workItem
+    // Let the atomic rename + sidecar write settle before reading the file.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: workItem)
+  }
+
+  private func reloadFromDisk() {
+    reloadWorkItem = nil
+    let access = SandboxFileAccessManager.shared.beginAccessingURL(state.url)
+    let image = NSImage(contentsOf: state.url)
+    access.stop()
+    if let image, image.size.width > 0, image.size.height > 0 {
+      let screen = window.screen ?? ScreenUtility.activeScreen()
+      let baseSize = QuickAccessPinWindowSizing.size(
+        for: image.size,
+        visibleSize: screen.visibleFrame.size,
+        mode: state.zoomMode
+      )
+      let newSize = state.update(
+        url: state.url,
+        image: image,
+        thumbnail: QuickAccessManager.cgScaleThumbnail(image, maxSize: 200),
+        baseSize: baseSize
+      )
+      resize(to: newSize, animated: false)
+    }
+    // Re-arm on the (possibly replaced) file; no-ops if it is gone.
+    startWatchingFile()
   }
 
   /// Dismiss the pin along the path it came from. A close that arrives mid-entrance lands the pin
@@ -378,6 +457,7 @@ private final class QuickAccessPinWindowController {
     // A second close while a pin is already on its way out would land it and send it off again, which
     // is exactly the flicker a mashed Esc or a double click on the close button would show.
     guard !isLeaving else { return }
+    stopWatchingFile()
     completeFlight()
     flightLease = self
     guard let flight = makeFlight() else {
@@ -457,6 +537,12 @@ private final class QuickAccessPinWindowController {
       state: state,
       onClose: { [weak self] in
         self?.handleUserClose()
+      },
+      onEdit: { [weak self] in
+        guard let self else { return }
+        // Reuses the Quick Access item when one owns the file; otherwise the
+        // URL path restores the persisted annotation session from its sidecar.
+        AnnotateManager.shared.openAnnotation(url: self.state.url)
       },
       onLockChanged: { [weak self] in
         self?.window.updateMousePassthrough()

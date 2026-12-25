@@ -12,6 +12,7 @@ struct QuickAccessPinWindowView: View {
   @ObservedObject var state: QuickAccessPinWindowState
 
   let onClose: () -> Void
+  let onEdit: () -> Void
   let onLockChanged: () -> Void
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -92,12 +93,20 @@ struct QuickAccessPinWindowView: View {
   private var unlockedControls: some View {
     ZStack {
       interactiveRegion(
-        chromeButton(
-          systemName: "xmark",
-          help: L10n.PreferencesQuickAccess.unpinAction,
-          isRevealed: unlockedChromeIsRevealed,
-          action: onClose
-        ),
+        HStack(spacing: 8) {
+          chromeButton(
+            systemName: "xmark",
+            help: L10n.PreferencesQuickAccess.unpinAction,
+            isRevealed: unlockedChromeIsRevealed,
+            action: onClose
+          )
+          chromeButton(
+            systemName: "pencil",
+            help: L10n.AnnotateUI.modeAnnotate,
+            isRevealed: unlockedChromeIsRevealed,
+            action: onEdit
+          )
+        },
         isExcluded: unlockedChromeIsRevealed
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

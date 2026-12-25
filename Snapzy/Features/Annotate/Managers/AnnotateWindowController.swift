@@ -1118,8 +1118,7 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
         self.state.markAsSaved()
         SoundManager.play("Pop")
         // Persist a sidecar keyed to the exported file so it stays re-editable (combine
-        // session included) when reopened. Gated by AnnotationSessionStore.shouldPersist
-        // (history enabled or an existing record) — same semantics as annotation saves.
+        // session included) when reopened — same semantics as annotation saves.
         if let snapshot = self.makeSessionSnapshot() {
           Self.persistCommittedSession(snapshot, for: url)
         }
@@ -1476,17 +1475,17 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
 
   @MainActor
   private static func persistCommittedSession(_ snapshot: AnnotationSessionData?, for sourceURL: URL) {
-    guard let snapshot,
-          AnnotationSessionStore.shared.shouldPersist(for: sourceURL) else { return }
+    // Always persist, even when history is off: a pinned capture edited from
+    // its pin window has no history record, and the next edit must restore
+    // this session instead of treating the flattened file as the original.
+    guard let snapshot else { return }
     AnnotationSessionStore.shared.persist(snapshot, for: sourceURL)
   }
 
   /// Off-main variant for background save flows: the multi-MB sidecar package write
-  /// runs on the calling queue; only the cheap shouldPersist check hops to main.
+  /// runs on the calling queue instead of the main thread.
   nonisolated private static func persistCommittedSessionOffMain(_ snapshot: AnnotationSessionData?, for sourceURL: URL) async {
     guard let snapshot else { return }
-    let shouldPersist = await MainActor.run { AnnotationSessionStore.shared.shouldPersist(for: sourceURL) }
-    guard shouldPersist else { return }
     _ = await AnnotationSessionStore.shared.persistOffMain(snapshot, for: sourceURL)
   }
 }

@@ -1358,6 +1358,7 @@ final class QuickAccessCoreTests: XCTestCase {
       rootView: QuickAccessPinWindowView(
         state: state,
         onClose: {},
+        onEdit: {},
         onLockChanged: {}
       )
     )
