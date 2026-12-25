@@ -190,7 +190,9 @@ final class AppToastManager {
       backing: .buffered,
       defer: false
     )
-    panel.level = .statusBar
+    // Above the inline annotate overlay (.screenSaver) so in-capture feedback
+    // such as auto-redaction scanning / no-matches / errors is visible.
+    panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
     panel.isOpaque = false
     panel.backgroundColor = .clear
     panel.hasShadow = true
