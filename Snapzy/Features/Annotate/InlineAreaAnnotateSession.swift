@@ -203,7 +203,12 @@ final class InlineAreaAnnotateSession: ObservableObject {
     // Session always starts in `.selecting` — hide the real cursor for every display up
     // front; `beginAnnotating(with:)` shows it again once selection ends.
     // A pinned re-edit skips selecting entirely (the pin frame is the
-    // selection), so no cursor hiding, pointer tracking, or window query.
+    // selection), so it starts in `.annotating`: the selection UI must never
+    // render for it, not even for the frames before `beginAnnotatingPinned`
+    // runs, and no step-back path may return it to `.selecting`.
+    if pinnedEdit != nil {
+      phase = .annotating
+    }
     if pinnedEdit == nil {
       cursorHider.hide(displayIDs: Set(displays.map(\.displayID)))
       startPointerTracking()
@@ -293,7 +298,7 @@ final class InlineAreaAnnotateSession: ObservableObject {
   /// Crops the backdrop to the selected window and jumps straight to `.annotating`, the same
   /// end state a manual drag reaches via `endSelection(at:)`.
   func selectWindow(_ candidate: WindowSelectionCandidate) {
-    guard phase == .selecting else { return }
+    guard !isPinnedEdit, phase == .selecting else { return }
     hoveredWindowCandidate = nil
     hoveredSmartElementRect = nil
     beginAnnotating(with: Self.localFrame(for: candidate.target.frame, in: desktopFrame))
@@ -303,7 +308,7 @@ final class InlineAreaAnnotateSession: ObservableObject {
   /// same idea as `selectWindow(_:)`, but for the finer-grained element-level highlight.
   /// `screenRect` is in the same coordinate space as `WindowCaptureTarget.frame`.
   func selectElement(atScreenRect screenRect: CGRect) {
-    guard phase == .selecting else { return }
+    guard !isPinnedEdit, phase == .selecting else { return }
     hoveredWindowCandidate = nil
     hoveredSmartElementRect = nil
     beginAnnotating(with: Self.localFrame(for: screenRect, in: desktopFrame))
@@ -341,7 +346,7 @@ final class InlineAreaAnnotateSession: ObservableObject {
   }
 
   func beginSelection(at localPoint: CGPoint) {
-    guard phase == .selecting else { return }
+    guard !isPinnedEdit, phase == .selecting else { return }
     guard selectionStartPoint == nil else { return }
     selectionStartPoint = localPoint
     installSelectionMonitorIfNeeded()
@@ -349,7 +354,7 @@ final class InlineAreaAnnotateSession: ObservableObject {
   }
 
   func updateSelection(to localPoint: CGPoint) {
-    guard phase == .selecting, let start = selectionStartPoint else { return }
+    guard !isPinnedEdit, phase == .selecting, let start = selectionStartPoint else { return }
     selectionPointerLocation = localPoint
     selectionRect = clampedSelectionRect(CGRect(
       x: min(start.x, localPoint.x),
@@ -360,7 +365,7 @@ final class InlineAreaAnnotateSession: ObservableObject {
   }
 
   func endSelection(at localPoint: CGPoint) {
-    guard phase == .selecting, selectionStartPoint != nil else { return }
+    guard !isPinnedEdit, phase == .selecting, selectionStartPoint != nil else { return }
     updateSelection(to: localPoint)
     removeSelectionMonitor()
     selectionStartPoint = nil
@@ -374,6 +379,9 @@ final class InlineAreaAnnotateSession: ObservableObject {
   }
 
   func beginAnnotating(with localRect: CGRect) {
+    // Pinned re-edit has its own entry (`beginAnnotatingPinned`); the
+    // crop-from-backdrop path must never replace the pin image.
+    guard !isPinnedEdit else { return }
     let clampedRect = clampedSelectionRect(localRect.standardized)
     guard clampedRect.width > 5, clampedRect.height > 5,
           let crop = cropImage(for: clampedRect) else { return }
@@ -428,6 +436,9 @@ final class InlineAreaAnnotateSession: ObservableObject {
       state.loadImage(pinnedEdit.image, url: pinnedEdit.url)
     }
     state.selectedTool = AnnotateToolPreference.initialTool(userDefaults: defaults)
+    // The restored pin state is the floor: undo must not step back past it
+    // into the pre-restore (empty) canvas.
+    state.clearUndoHistory()
     phase = .annotating
     stopPointerTracking()
     cursorHider.showAll()

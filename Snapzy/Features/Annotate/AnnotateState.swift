@@ -3418,6 +3418,15 @@ final class AnnotateState: ObservableObject {
     }
   }
 
+  /// Drops all undo/redo checkpoints (e.g. after restoring a saved session,
+  /// where stepping back past the restore point is meaningless).
+  func clearUndoHistory() {
+    undoStack.removeAll()
+    redoStack.removeAll()
+    canUndo = false
+    canRedo = false
+  }
+
   func undo() {
     // An AI prompt run owns the top checkpoint while it works.
     guard !agent.isRunning else { return }

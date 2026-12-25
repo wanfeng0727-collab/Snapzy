@@ -195,12 +195,16 @@ final class InlineAreaAnnotateCoordinator {
         self.activeWindows.removeAll { $0 === window }
       }
       session.attach(window: window)
+    }
+    // Restore the pin into the session before any window is visible, so the
+    // selection-phase UI can never flash on entry.
+    session.beginAnnotatingPinned(atScreenRect: pinFrame)
+    for window in windows {
       window.orderFrontRegardless()
       if window.displayID == primaryDisplayID {
         window.makeKey()
       }
     }
-    session.beginAnnotatingPinned(atScreenRect: pinFrame)
   }
 
   private static func transparentCGImage() -> CGImage? {
@@ -340,6 +344,11 @@ private struct InlineAreaAnnotateRootView: View {
 
   @State private var movingStartRect: CGRect?
   @State private var movingPreviewRect: CGRect?
+  /// Pinned re-edit: the selection is locked to the pin frame, so dragging
+  /// the toolbar grip moves only the toolbar, by this offset from its
+  /// placement center.
+  @State private var toolbarDragOffset: CGSize = .zero
+  @State private var toolbarDragStartOffset: CGSize?
   @State private var resizingStartRect: CGRect?
   @State private var resizePreviewRect: CGRect?
   @State private var activeResizeHandle: InlineAreaResizeHandle?
@@ -699,7 +708,10 @@ private struct InlineAreaAnnotateRootView: View {
       moveGesture: moveGesture(for: desktopRect)
     )
     .frame(width: placement.toolbarWidth, height: InlineAreaLayout.toolbarHeight)
-    .position(placement.toolbarCenter)
+    .position(
+      x: placement.toolbarCenter.x + toolbarDragOffset.width,
+      y: placement.toolbarCenter.y + toolbarDragOffset.height
+    )
     .transaction { transaction in
       transaction.animation = nil
     }
@@ -774,6 +786,25 @@ private struct InlineAreaAnnotateRootView: View {
   private func moveGesture(for desktopRect: CGRect) -> some Gesture {
     DragGesture(minimumDistance: 2, coordinateSpace: .named(InlineAreaCoordinateSpace.root))
       .onChanged { value in
+        // Pinned re-edit: selection is locked; the grip drags the toolbar
+        // alone. (Previously this set `movingPreviewRect`, and since the
+        // surface/controls render from that preview, the whole selection
+        // appeared to move even though `moveSelection` itself was gated.)
+        if session.isPinnedEdit {
+          if toolbarDragStartOffset == nil {
+            toolbarDragStartOffset = toolbarDragOffset
+          }
+          guard let start = toolbarDragStartOffset else { return }
+          var transaction = Transaction()
+          transaction.animation = nil
+          withTransaction(transaction) {
+            toolbarDragOffset = CGSize(
+              width: start.width + value.translation.width,
+              height: start.height + value.translation.height
+            )
+          }
+          return
+        }
         guard activeResizeHandle == nil, !session.isIntelligenceBusy else { return }
         if movingStartRect == nil {
           movingStartRect = desktopRect
@@ -791,6 +822,10 @@ private struct InlineAreaAnnotateRootView: View {
         updateNativeCursorForIndicator(true)
       }
       .onEnded { value in
+        if session.isPinnedEdit {
+          toolbarDragStartOffset = nil
+          return
+        }
         guard movingStartRect != nil else { return }
         let start = movingStartRect ?? desktopRect
         let finalRect = session.clampedSelectionPreview(
@@ -833,6 +868,7 @@ private struct InlineAreaAnnotateRootView: View {
   ) -> some Gesture {
     DragGesture(minimumDistance: 1, coordinateSpace: .global)
       .onChanged { value in
+        guard !session.isPinnedEdit else { return }
         if resizingStartRect == nil {
           resizingStartRect = desktopRect
         }
