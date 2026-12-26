@@ -32229,6 +32229,91 @@
           }
         }
       }
+    },
+    "annotate.auto-mosaic": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto Mosaic: Redact Same Text"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动马赛克：遮蔽相同文字"
+          }
+        }
+      }
+    },
+    "annotate.auto-mosaic-pick-target": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drag to pick one target; identical text will be redacted too."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动框选一个目标，相同文字会一起打码。"
+          }
+        }
+      }
+    },
+    "annotate.auto-mosaic-scanning": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finding identical text..."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查找相同文字…"
+          }
+        }
+      }
+    },
+    "annotate.auto-mosaic-no-matches": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No identical text found."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到相同文字。"
+          }
+        }
+      }
+    },
+    "annotate.auto-mosaic-no-text-in-target": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No text in the picked target; only it was redacted."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "框选区域内没有文字，只打码了该区域。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

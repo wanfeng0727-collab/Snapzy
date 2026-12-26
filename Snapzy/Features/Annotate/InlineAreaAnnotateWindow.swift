@@ -637,6 +637,18 @@ private struct InlineAreaAnnotateRootView: View {
       }
 
       // Translate Area marquee while picking the area to translate.
+      if session.state.isAutoMosaicPicking {
+        AnnotateTranslateAreaSelectionView(
+          state: session.state,
+          scale: displayScale,
+          canvasBounds: CGRect(origin: .zero, size: imageSize),
+          usesAutoMosaicDraft: true
+        )
+        .frame(width: rect.width, height: rect.height)
+        .clipped()
+        .transition(.opacity.animation(.easeOut(duration: 0.15)))
+      }
+
       if session.state.isTranslateAreaSelecting {
         AnnotateTranslateAreaSelectionView(
           state: session.state,
@@ -3163,6 +3175,17 @@ private struct InlineAreaAutoRedactControl: View {
         ForEach(AnnotateVisualRedactionTarget.allCases, id: \.self) { target in
           button(icon: target.quickPropertiesIcon, help: L10n.AnnotateUI.autoRedact(target)) {
             state.autoRedactVisual(target)
+          }
+        }
+
+        button(
+          icon: state.isAutoMosaicPicking ? "checkmark.square" : "square.grid.3x3.square",
+          help: L10n.AnnotateUI.autoMosaic
+        ) {
+          if state.isAutoMosaicPicking {
+            state.cancelAutoMosaicPicking()
+          } else {
+            state.beginAutoMosaicPicking()
           }
         }
       }

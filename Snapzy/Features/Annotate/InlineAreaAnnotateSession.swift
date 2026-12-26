@@ -632,6 +632,10 @@ final class InlineAreaAnnotateSession: ObservableObject {
         state.endTranslateAreaSelection()
         return true
       }
+      if state.isAutoMosaicPicking {
+        state.cancelAutoMosaicPicking()
+        return true
+      }
       if agent.isPromptPresented {
         withAnimation(Self.dockAnimation) { agent.dismissPrompt() }
         return true
@@ -937,6 +941,7 @@ final class InlineAreaAnnotateSession: ObservableObject {
     state.agent.stop()
     state.cancelAutoTranslate()
     state.endTranslateAreaSelection()
+    state.cancelAutoMosaicPicking()
     state.deactivateInteractiveTextSelection()
     state.setPeekingOriginalTranslations(false)
   }

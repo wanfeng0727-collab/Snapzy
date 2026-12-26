@@ -2057,6 +2057,18 @@ private struct QuickAutoRedactControl: View {
           state.autoRedactVisual(target)
         }
       }
+
+      redactButton(
+        icon: state.isAutoMosaicPicking ? "checkmark.square" : "square.grid.3x3.square",
+        tint: state.isAutoMosaicPicking ? .accentColor : .secondary,
+        help: L10n.AnnotateUI.autoMosaic
+      ) {
+        if state.isAutoMosaicPicking {
+          state.cancelAutoMosaicPicking()
+        } else {
+          state.beginAutoMosaicPicking()
+        }
+      }
     }
   }
 

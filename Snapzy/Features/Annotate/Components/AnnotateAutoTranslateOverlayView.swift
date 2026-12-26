@@ -223,13 +223,17 @@ struct AnnotateTranslateAreaSelectionView: View {
   @ObservedObject var state: AnnotateState
   let scale: CGFloat
   let canvasBounds: CGRect
+  /// Marquee source; defaults to the Translate Area draft. Auto mosaic
+  /// passes its own draft to reuse the same veil + rim.
+  var draftOverride: CGRect? = nil
+  var usesAutoMosaicDraft: Bool = false
 
   @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     GeometryReader { proxy in
       let full = CGRect(origin: .zero, size: proxy.size)
-      let area = state.translateAreaDraft.map(displayRect)?.intersection(full)
+      let area = (usesAutoMosaicDraft ? state.autoMosaicDraft : (draftOverride ?? state.translateAreaDraft)).map(displayRect)?.intersection(full)
       ZStack(alignment: .topLeading) {
         Canvas { context, _ in
           var veil = Path(full)
@@ -246,7 +250,7 @@ struct AnnotateTranslateAreaSelectionView: View {
             .frame(width: area.width, height: area.height)
             .offset(x: area.minX, y: area.minY)
 
-          if let draft = state.translateAreaDraft {
+          if let draft = usesAutoMosaicDraft ? state.autoMosaicDraft : (draftOverride ?? state.translateAreaDraft) {
             Text("\(Int(draft.width.rounded())) × \(Int(draft.height.rounded()))")
               .font(.system(size: 10, weight: .semibold).monospacedDigit())
               .foregroundStyle(.white)

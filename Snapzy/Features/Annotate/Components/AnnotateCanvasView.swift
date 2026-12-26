@@ -448,6 +448,20 @@ struct AnnotateCanvasView: View {
         .offset(x: offset.x, y: offset.y)
       }
 
+      // Auto mosaic marquee while picking the target to match.
+      if state.isAutoMosaicPicking {
+        AnnotateTranslateAreaSelectionView(
+          state: state,
+          scale: scale,
+          canvasBounds: foregroundBounds,
+          usesAutoMosaicDraft: true
+        )
+        .frame(width: foregroundWidth, height: foregroundHeight)
+        .clipped()
+        .offset(x: offset.x, y: offset.y)
+        .transition(.opacity.animation(.easeOut(duration: 0.15)))
+      }
+
       // Translate Area marquee while picking the area to translate.
       if state.isTranslateAreaSelecting {
         AnnotateTranslateAreaSelectionView(

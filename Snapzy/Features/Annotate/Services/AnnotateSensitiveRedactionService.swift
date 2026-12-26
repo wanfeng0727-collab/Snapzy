@@ -21,6 +21,8 @@ enum AnnotateSensitiveDataKind: String, CaseIterable, Sendable {
   case accessToken
   case face
   case person
+  /// Same text as a user-picked target (auto mosaic).
+  case matchedText
 }
 
 /// What the Vision-based (non-text) auto-redaction looks for.
@@ -50,6 +52,9 @@ struct AnnotateSensitiveRedactionRegion: Equatable, Sendable {
 
 struct AnnotateSensitiveRedactionResult: Equatable, Sendable {
   let regions: [AnnotateSensitiveRedactionRegion]
+  /// Set when the scan finished with a caveat worth telling the user
+  /// (e.g. auto mosaic found no text in the picked target).
+  var notice: String? = nil
 
   var count: Int {
     regions.count
@@ -324,47 +329,125 @@ final class AnnotateSensitiveRedactionService {
 
     return try await withCheckedThrowingContinuation { continuation in
       DispatchQueue.global(qos: .userInitiated).async {
-        let request = VNRecognizeTextRequest { request, error in
-          if let error {
-            continuation.resume(throwing: error)
-            return
+        func recognize(level: VNRequestTextRecognitionLevel) throws -> [VNRecognizedTextObservation] {
+          let request = VNRecognizeTextRequest()
+          request.recognitionLevel = level
+          request.usesLanguageCorrection = level == .accurate
+          request.minimumTextHeight = 0.01
+          if !recognitionLanguages.isEmpty {
+            request.recognitionLanguages = recognitionLanguages
           }
-
-          guard let observations = request.results as? [VNRecognizedTextObservation] else {
-            continuation.resume(throwing: AnnotateSensitiveRedactionError.textRecognitionFailed)
-            return
+          if #available(macOS 13.0, *) {
+            request.automaticallyDetectsLanguage = automaticallyDetectsLanguage
           }
-
-          // Analysis runs in top-left space (its "below"/row heuristics read
-          // downward); the canvas is bottom-left, so flip once at the boundary.
-          let regions = Self.annotateRegions(
-            fromTopLeftRegions: Self.extractRegions(
-              from: observations,
-              imageSize: imageSize,
-              detector: detector
-            ),
-            imageSize: imageSize
-          )
-          continuation.resume(returning: AnnotateSensitiveRedactionResult(regions: regions))
-        }
-
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        request.minimumTextHeight = 0.01
-        if !recognitionLanguages.isEmpty {
-          request.recognitionLanguages = recognitionLanguages
-        }
-        if #available(macOS 13.0, *) {
-          request.automaticallyDetectsLanguage = automaticallyDetectsLanguage
-        }
-
-        do {
           try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
+          guard let observations = request.results as? [VNRecognizedTextObservation] else {
+            throw AnnotateSensitiveRedactionError.textRecognitionFailed
+          }
+          return observations
+        }
+        do {
+          let observations: [VNRecognizedTextObservation]
+          do {
+            observations = try recognize(level: .accurate)
+          } catch let accurateError {
+            // Accurate model can fail to load (E5RT, macOS 27); fast reads
+            // Latin scripts without it. Rethrow the original error if fast
+            // also fails, so Chinese-only targets report honestly.
+            do {
+              observations = try recognize(level: .fast)
+            } catch {
+              throw accurateError
+            }
+          }
+          continuation.resume(returning: Self.matchingTextResult(
+            from: observations,
+            targetTopLeft: targetTopLeft,
+            targetAnnotate: targetBounds,
+            imageSize: imageSize
+          ))
         } catch {
           continuation.resume(throwing: error)
         }
       }
     }
+  }
+
+  /// Pure matching over OCR observations (top-left analysis space in,
+  /// annotate-space regions out), split out for tests.
+  static func matchingTextResult(
+    from observations: [VNRecognizedTextObservation],
+    targetTopLeft: CGRect,
+    targetAnnotate: CGRect,
+    imageSize: CGSize
+  ) -> AnnotateSensitiveRedactionResult {
+    let lines: [(candidate: VNRecognizedText, text: String, bounds: CGRect, confidence: Float)] =
+      observations.compactMap { observation in
+        guard let candidate = observation.topCandidates(1).first else { return nil }
+        return (
+          candidate,
+          candidate.string,
+          imageRect(fromVisionBoundingBox: observation.boundingBox, imageSize: imageSize),
+          observation.confidence
+        )
+      }
+
+    // Needle: text of lines the picked target mostly covers, top to bottom.
+    let targetLines = lines
+      .filter { line in
+        let overlap = line.bounds.intersection(targetTopLeft)
+        guard !overlap.isNull, line.bounds.width > 0, line.bounds.height > 0 else { return false }
+        return overlap.width >= line.bounds.width * 0.5
+          && overlap.height >= line.bounds.height * 0.5
+      }
+      .sorted { $0.bounds.minY < $1.bounds.minY }
+    let needle = targetLines
+      .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+      .joined(separator: " ")
+
+    guard !needle.isEmpty else {
+      return AnnotateSensitiveRedactionResult(
+        regions: [AnnotateSensitiveRedactionRegion(
+          kind: .matchedText, bounds: targetAnnotate.standardized, confidence: 1
+        )],
+        notice: "noTextInTarget"
+      )
+    }
+
+    var regions: [AnnotateSensitiveRedactionRegion] = []
+    for line in lines {
+      var searchStart = line.text.startIndex
+      while let found = line.text.range(
+        of: needle, options: [.caseInsensitive], range: searchStart..<line.text.endIndex
+      ) {
+        let matchRect: CGRect
+        if let box = try? line.candidate.boundingBox(for: found) {
+          matchRect = imageRect(fromVisionBoundingBox: box.boundingBox, imageSize: imageSize)
+        } else {
+          matchRect = line.bounds
+        }
+        regions.append(AnnotateSensitiveRedactionRegion(
+          kind: .matchedText,
+          bounds: paddedClampedRect(matchRect, imageSize: imageSize),
+          confidence: line.confidence
+        ))
+        searchStart = found.upperBound
+        if searchStart >= line.text.endIndex { break }
+      }
+    }
+
+    // The picked target is always redacted, even if OCR read it differently
+    // from every other occurrence.
+    regions.append(AnnotateSensitiveRedactionRegion(
+      kind: .matchedText, bounds: targetTopLeft, confidence: 1
+    ))
+    return AnnotateSensitiveRedactionResult(
+      regions: annotateRegions(
+        fromTopLeftRegions: mergeOverlappingRegions(regions),
+        imageSize: imageSize
+      )
+    )
   }
 
   /// Detects faces or people with on-device Vision and returns padded regions in

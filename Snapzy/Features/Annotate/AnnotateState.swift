@@ -246,6 +246,11 @@ final class AnnotateState: ObservableObject {
   @Published var cutoutErrorMessage: String?
   private var activeCutoutOperationID: UUID?
   @Published private(set) var isSensitiveRedactionScanning: Bool = false
+  /// Auto mosaic: the canvas is waiting for a drag that picks the target.
+  @Published var isAutoMosaicPicking: Bool = false
+  /// Live marquee while picking an auto-mosaic target (annotate space).
+  @Published var autoMosaicDraft: CGRect?
+  private var autoMosaicDragStart: CGPoint?
   private var activeSensitiveRedactionOperationID: UUID?
   private var sensitiveRedactionToast: AppToastHandle?
   @Published private(set) var isOCRProcessing: Bool = false
@@ -2453,6 +2458,7 @@ final class AnnotateState: ObservableObject {
     cancelSensitiveRedactionScan()
     cancelAutoTranslate()
     endTranslateAreaSelection()
+    cancelAutoMosaicPicking()
     deactivateInteractiveTextSelection()
     autoTranslateNotice = nil
     isPeekingOriginalTranslations = false
@@ -2608,6 +2614,71 @@ final class AnnotateState: ObservableObject {
     }
   }
 
+  /// Auto mosaic: next canvas drag picks one target; every occurrence of the
+  /// same text is redacted in one undo checkpoint (see
+  /// `AnnotateSensitiveRedactionService.detectMatchingTextRegions`).
+  func beginAutoMosaicPicking() {
+    guard hasImage, !isSensitiveRedactionScanning else { return }
+    if editingTextAnnotationId != nil {
+      commitTextEditing()
+    }
+    setSelectedAnnotationIds([])
+    autoMosaicDraft = nil
+    autoMosaicDragStart = nil
+    isAutoMosaicPicking = true
+    showSensitiveRedactionToast(message: L10n.AnnotateUI.autoMosaicPickTarget, style: .info)
+  }
+
+  func cancelAutoMosaicPicking() {
+    isAutoMosaicPicking = false
+    autoMosaicDraft = nil
+    autoMosaicDragStart = nil
+  }
+
+  /// Canvas drag, in annotate space. Returns false when not picking.
+  @discardableResult
+  func updateAutoMosaicDrag(from start: CGPoint?, to point: CGPoint) -> Bool {
+    guard isAutoMosaicPicking else { return false }
+    if let start {
+      autoMosaicDragStart = start
+    }
+    guard let origin = autoMosaicDragStart else { return true }
+    autoMosaicDraft = CGRect(
+      x: min(origin.x, point.x),
+      y: min(origin.y, point.y),
+      width: abs(point.x - origin.x),
+      height: abs(point.y - origin.y)
+    ).intersection(sourceImageBounds)
+    return true
+  }
+
+  /// Ends the drag: a real area scans for the same text; a click keeps picking.
+  @discardableResult
+  func finishAutoMosaicDrag(at point: CGPoint) -> Bool {
+    guard isAutoMosaicPicking else { return false }
+    updateAutoMosaicDrag(from: nil, to: point)
+    let area = autoMosaicDraft ?? .null
+    autoMosaicDragStart = nil
+    guard !area.isNull, area.width >= 8, area.height >= 8 else {
+      autoMosaicDraft = nil
+      return true
+    }
+    cancelAutoMosaicPicking()
+    let preferredLanguageIdentifier = AppLanguageManager.shared.activeOCRLanguageIdentifier
+    runAutoRedactionScan(
+      scanningMessage: L10n.AnnotateUI.autoMosaicScanning,
+      noMatchesMessage: L10n.AnnotateUI.autoMosaicNoMatches,
+      logName: "Auto mosaic scan"
+    ) { image in
+      try await AnnotateSensitiveRedactionService.shared.detectMatchingTextRegions(
+        in: image,
+        targetBounds: area,
+        preferredLanguageIdentifier: preferredLanguageIdentifier
+      )
+    }
+    return true
+  }
+
   private func runAutoRedactionScan(
     scanningMessage: String,
     noMatchesMessage: String,
@@ -2644,7 +2715,12 @@ final class AnnotateState: ObservableObject {
         activeSensitiveRedactionOperationID = nil
 
         let insertedCount = applySensitiveRedactionRegions(result.regions)
-        if insertedCount == 0 {
+        if result.notice == "noTextInTarget" {
+          updateSensitiveRedactionToast(
+            message: L10n.AnnotateUI.autoMosaicNoTextInTarget,
+            style: .warning
+          )
+        } else if insertedCount == 0 {
           updateSensitiveRedactionToast(message: noMatchesMessage, style: .warning)
         } else {
           updateSensitiveRedactionToast(
@@ -7359,6 +7435,9 @@ final class AnnotateState: ObservableObject {
     }
     if isTranslateAreaSelecting {
       endTranslateAreaSelection()
+    }
+    if isAutoMosaicPicking {
+      cancelAutoMosaicPicking()
     }
     if editingTextAnnotationId != nil {
       commitTextEditing()

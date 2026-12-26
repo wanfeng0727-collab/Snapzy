@@ -6609,6 +6609,31 @@ nonisolated enum L10n {
       defaultValue: "No image available to scan.",
       comment: "Toast shown when automatic sensitive-data redaction cannot run because no image is loaded"
     )
+    static let autoMosaic = string(
+      "annotate.auto-mosaic",
+      defaultValue: "Auto Mosaic: Redact Same Text",
+      comment: "Tooltip for auto mosaic, which redacts every occurrence of the picked target's text"
+    )
+    static let autoMosaicPickTarget = string(
+      "annotate.auto-mosaic-pick-target",
+      defaultValue: "Drag to pick one target; identical text will be redacted too.",
+      comment: "Toast prompting the user to drag-select an auto-mosaic target"
+    )
+    static let autoMosaicScanning = string(
+      "annotate.auto-mosaic-scanning",
+      defaultValue: "Finding identical text...",
+      comment: "Toast shown while auto mosaic scans for identical text"
+    )
+    static let autoMosaicNoMatches = string(
+      "annotate.auto-mosaic-no-matches",
+      defaultValue: "No identical text found.",
+      comment: "Toast shown when auto mosaic finds no identical text"
+    )
+    static let autoMosaicNoTextInTarget = string(
+      "annotate.auto-mosaic-no-text-in-target",
+      defaultValue: "No text in the picked target; only it was redacted.",
+      comment: "Toast shown when the auto-mosaic target contains no recognizable text"
+    )
     static let autoRedactFaces = string(
       "annotate.auto-redact-faces",
       defaultValue: "Auto Redact Faces",

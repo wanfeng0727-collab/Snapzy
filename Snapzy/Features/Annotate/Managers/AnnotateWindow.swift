@@ -516,6 +516,10 @@ class AnnotateWindow: NSWindow {
         interactionState?.endTranslateAreaSelection()
         return
       }
+      if interactionState?.isAutoMosaicPicking == true {
+        interactionState?.cancelAutoMosaicPicking()
+        return
+      }
       if interactionState?.agent.isPromptPresented == true {
         interactionState?.agent.dismissPrompt()
         return
