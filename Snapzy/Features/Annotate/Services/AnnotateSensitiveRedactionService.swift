@@ -313,64 +313,102 @@ final class AnnotateSensitiveRedactionService {
     in image: NSImage,
     preferredLanguageIdentifier: String? = nil
   ) async throws -> AnnotateSensitiveRedactionResult {
+    let (cgImage, imageSize) = try Self.cgImageAndSize(of: image)
+    let detector = detector
+    let observations = try await Self.recognizeText(
+      in: cgImage, preferredLanguageIdentifier: preferredLanguageIdentifier
+    )
+    // Analysis runs in top-left space (its "below"/row heuristics read
+    // downward); the canvas is bottom-left, so flip once at the boundary.
+    let regions = Self.annotateRegions(
+      fromTopLeftRegions: Self.extractRegions(
+        from: observations,
+        imageSize: imageSize,
+        detector: detector
+      ),
+      imageSize: imageSize
+    )
+    return AnnotateSensitiveRedactionResult(regions: regions)
+  }
+
+  /// Auto mosaic (CUT-style): redact every occurrence of the same text as the
+  /// user-picked target. `targetBounds` is in annotate space (bottom-left).
+  func detectMatchingTextRegions(
+    in image: NSImage,
+    targetBounds: CGRect,
+    preferredLanguageIdentifier: String? = nil
+  ) async throws -> AnnotateSensitiveRedactionResult {
+    let (cgImage, imageSize) = try Self.cgImageAndSize(of: image)
+    let target = targetBounds.standardized
+    let targetTopLeft = CGRect(
+      x: target.minX,
+      y: imageSize.height - target.maxY,
+      width: target.width,
+      height: target.height
+    )
+    let observations = try await Self.recognizeText(
+      in: cgImage, preferredLanguageIdentifier: preferredLanguageIdentifier
+    )
+    return Self.matchingTextResult(
+      from: observations,
+      targetTopLeft: targetTopLeft,
+      targetAnnotate: target,
+      imageSize: imageSize
+    )
+  }
+
+  private static func cgImageAndSize(of image: NSImage) throws -> (CGImage, CGSize) {
     guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
       throw AnnotateSensitiveRedactionError.imageUnavailable
     }
-
     let imageSize = image.size.width > 0 && image.size.height > 0
       ? image.size
       : CGSize(width: cgImage.width, height: cgImage.height)
-    let detector = detector
+    return (cgImage, imageSize)
+  }
+
+  /// Vision OCR with accurate -> fast fallback: the accurate model can fail
+  /// to load (E5RT, macOS 27); fast reads Latin scripts without it. Rethrows
+  /// the original error if fast also fails, so Chinese-only targets report
+  /// honestly.
+  private static func recognizeText(
+    in cgImage: CGImage,
+    preferredLanguageIdentifier: String?
+  ) async throws -> [VNRecognizedTextObservation] {
     let languageProfile = VisionOCRProfile.resolve(
       for: OCRRequest(image: cgImage, preferredLanguageIdentifier: preferredLanguageIdentifier)
     )
     let recognitionLanguages = languageProfile.recognitionLanguages
     let automaticallyDetectsLanguage = languageProfile.automaticallyDetectsLanguage
 
-    return try await withCheckedThrowingContinuation { continuation in
-      DispatchQueue.global(qos: .userInitiated).async {
-        func recognize(level: VNRequestTextRecognitionLevel) throws -> [VNRecognizedTextObservation] {
-          let request = VNRecognizeTextRequest()
-          request.recognitionLevel = level
-          request.usesLanguageCorrection = level == .accurate
-          request.minimumTextHeight = 0.01
-          if !recognitionLanguages.isEmpty {
-            request.recognitionLanguages = recognitionLanguages
-          }
-          if #available(macOS 13.0, *) {
-            request.automaticallyDetectsLanguage = automaticallyDetectsLanguage
-          }
-          try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
-          guard let observations = request.results as? [VNRecognizedTextObservation] else {
-            throw AnnotateSensitiveRedactionError.textRecognitionFailed
-          }
-          return observations
+    return try await Task.detached(priority: .userInitiated) {
+      func recognize(level: VNRequestTextRecognitionLevel) throws -> [VNRecognizedTextObservation] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = level
+        request.usesLanguageCorrection = level == .accurate
+        request.minimumTextHeight = 0.01
+        if !recognitionLanguages.isEmpty {
+          request.recognitionLanguages = recognitionLanguages
         }
+        if #available(macOS 13.0, *) {
+          request.automaticallyDetectsLanguage = automaticallyDetectsLanguage
+        }
+        try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
+        guard let observations = request.results as? [VNRecognizedTextObservation] else {
+          throw AnnotateSensitiveRedactionError.textRecognitionFailed
+        }
+        return observations
+      }
+      do {
+        return try recognize(level: .accurate)
+      } catch let accurateError {
         do {
-          let observations: [VNRecognizedTextObservation]
-          do {
-            observations = try recognize(level: .accurate)
-          } catch let accurateError {
-            // Accurate model can fail to load (E5RT, macOS 27); fast reads
-            // Latin scripts without it. Rethrow the original error if fast
-            // also fails, so Chinese-only targets report honestly.
-            do {
-              observations = try recognize(level: .fast)
-            } catch {
-              throw accurateError
-            }
-          }
-          continuation.resume(returning: Self.matchingTextResult(
-            from: observations,
-            targetTopLeft: targetTopLeft,
-            targetAnnotate: targetBounds,
-            imageSize: imageSize
-          ))
+          return try recognize(level: .fast)
         } catch {
-          continuation.resume(throwing: error)
+          throw accurateError
         }
       }
-    }
+    }.value
   }
 
   /// Pure matching over OCR observations (top-left analysis space in,
