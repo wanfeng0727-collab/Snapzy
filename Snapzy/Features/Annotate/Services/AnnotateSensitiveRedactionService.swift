@@ -453,25 +453,53 @@ final class AnnotateSensitiveRedactionService {
       )
     }
 
+    // Match the full needle plus each of its words (length >= 2): picking a
+    // whole line like "username alice posted" must still redact "alice" in
+    // "username alice replied", where the full-line needle never occurs.
+    // Overlapping hits merge below, so word hits inside a full-needle hit
+    // do not double up.
+    var searchTerms: [String] = [needle]
+    for word in needle.components(separatedBy: CharacterSet.alphanumerics.inverted)
+    where word.count >= 2 && !searchTerms.contains(where: { $0.caseInsensitiveCompare(word) == .orderedSame }) {
+      searchTerms.append(word)
+    }
+
     var regions: [AnnotateSensitiveRedactionRegion] = []
     for line in lines {
-      var searchStart = line.text.startIndex
-      while let found = line.text.range(
-        of: needle, options: [.caseInsensitive], range: searchStart..<line.text.endIndex
-      ) {
-        let matchRect: CGRect
-        if let box = try? line.candidate.boundingBox(for: found) {
-          matchRect = imageRect(fromVisionBoundingBox: box.boundingBox, imageSize: imageSize)
-        } else {
-          matchRect = line.bounds
+      for term in searchTerms {
+        var searchStart = line.text.startIndex
+        while let found = line.text.range(
+          of: term, options: [.caseInsensitive], range: searchStart..<line.text.endIndex
+        ) {
+          // Word terms must match on word boundaries, not inside a longer
+          // word (e.g. "alice" inside "malice").
+          let isWordTerm = term != needle
+          let beforeOK = found.lowerBound == line.text.startIndex
+            || !line.text[line.text.index(before: found.lowerBound)].isLetter
+              && !line.text[line.text.index(before: found.lowerBound)].isNumber
+          let afterOK = found.upperBound == line.text.endIndex
+            || !line.text[found.upperBound].isLetter && !line.text[found.upperBound].isNumber
+          if !isWordTerm || (beforeOK && afterOK) {
+            let matchRect: CGRect
+            if let box = try? line.candidate.boundingBox(for: found) {
+              matchRect = validatedMatchRect(
+                imageRect(fromVisionBoundingBox: box.boundingBox, imageSize: imageSize),
+                lineRect: line.bounds,
+                range: NSRange(found, in: line.text),
+                text: line.text
+              )
+            } else {
+              matchRect = line.bounds
+            }
+            regions.append(AnnotateSensitiveRedactionRegion(
+              kind: .matchedText,
+              bounds: paddedClampedRect(matchRect, imageSize: imageSize),
+              confidence: line.confidence
+            ))
+          }
+          searchStart = found.upperBound
+          if searchStart >= line.text.endIndex { break }
         }
-        regions.append(AnnotateSensitiveRedactionRegion(
-          kind: .matchedText,
-          bounds: paddedClampedRect(matchRect, imageSize: imageSize),
-          confidence: line.confidence
-        ))
-        searchStart = found.upperBound
-        if searchStart >= line.text.endIndex { break }
       }
     }
 
@@ -644,7 +672,12 @@ final class AnnotateSensitiveRedactionService {
         let matchRect: CGRect
         if let range = Range(match.range, in: text),
            let box = try? candidate.boundingBox(for: range) {
-          matchRect = imageRect(fromVisionBoundingBox: box.boundingBox, imageSize: imageSize)
+          matchRect = validatedMatchRect(
+            imageRect(fromVisionBoundingBox: box.boundingBox, imageSize: imageSize),
+            lineRect: lineRect,
+            range: match.range,
+            text: text
+          )
         } else {
           guard matchCoversMostLine(match.range, in: text) else { continue }
           matchRect = lineRect
@@ -892,6 +925,40 @@ final class AnnotateSensitiveRedactionService {
     let verticalPadding = max(8, min(18, rect.height * 0.85))
     let padded = rect.insetBy(dx: -horizontalPadding, dy: -verticalPadding).standardized
     return clampedRect(padded, imageSize: imageSize)
+  }
+
+  /// Vision's per-substring box is unreliable at the fast recognition level
+  /// (accurate-model fallback): it can collapse to a small square near the
+  /// match start, leaving most of the sensitive text uncovered. Sanity-check
+  /// it against the match's proportional share of the line; when it is far
+  /// too small, fall back to the proportional estimate. Height always spans
+  /// the full line so ascenders/descenders are covered.
+  static func validatedMatchRect(
+    _ boxRect: CGRect,
+    lineRect: CGRect,
+    range: NSRange,
+    text: String
+  ) -> CGRect {
+    let total = max((text as NSString).length, 1)
+    let startFraction = CGFloat(min(max(range.location, 0), total)) / CGFloat(total)
+    let widthFraction = CGFloat(min(max(range.length, 0), total)) / CGFloat(total)
+    let estimated = CGRect(
+      x: lineRect.minX + lineRect.width * startFraction,
+      y: lineRect.minY,
+      width: max(lineRect.width * widthFraction, 2),
+      height: lineRect.height
+    )
+    let box = boxRect.standardized
+    guard box.width >= estimated.width * 0.5,
+          box.height >= lineRect.height * 0.5,
+          box.intersects(lineRect.insetBy(dx: -2, dy: -2)) else {
+      return estimated
+    }
+    // Union precise box with estimate so a shifted box cannot leave the
+    // tail of the match exposed; height spans the full line.
+    return CGRect(x: box.minX, y: lineRect.minY, width: box.width, height: lineRect.height)
+      .union(estimated)
+      .standardized
   }
 
   private static func mergeOverlappingRegions(
