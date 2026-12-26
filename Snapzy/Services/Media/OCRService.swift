@@ -522,7 +522,7 @@ final class OCRService {
     run: OCRRun
   ) async throws -> [VisionTextObservation] {
     if run.usesFastRecognition {
-      guard Self.fastRecognitionReads(profile, request: request) else {
+      guard Self.fastRecognitionReadsSubset(profile, request: request) else {
         throw run.accurateEngineFailure ?? OCRError.noTextFound
       }
       return try await visionRecognizer(request.image, profile.recognitionConfiguration.fastFallback)
@@ -557,9 +557,13 @@ final class OCRService {
         return try await observeText(in: request, using: profile, run: run)
       }
 
-      // Text `.fast` cannot read (CJK, Vietnamese diacritics, ...) must not be copied
-      // degraded; the caller reports the engine failure instead.
-      guard !Task.isCancelled, Self.fastRecognitionReads(profile, request: request) else { throw error }
+      // `.fast` reads only Latin-script languages. A mixed profile (e.g. zh-Hans +
+      // en-US, the Chinese UI default) still has a fast-readable subset, and the
+      // text being translated is usually that subset (English paths, UI strings).
+      // Try it: a non-empty read beats a hard failure, and an empty read rethrows
+      // the engine error so CJK-only images still report the real problem instead
+      // of a degraded or empty result.
+      guard !Task.isCancelled, Self.fastRecognitionReadsSubset(profile, request: request) else { throw error }
       DiagnosticLogger.shared.log(
         .warning,
         .ocr,
@@ -568,7 +572,9 @@ final class OCRService {
       )
       run.usesFastRecognition = true
       run.accurateEngineFailure = error
-      return try await observeText(in: request, using: profile, run: run)
+      let observations = try await observeText(in: request, using: profile, run: run)
+      guard !observations.isEmpty else { throw error }
+      return observations
     }
   }
 
@@ -643,6 +649,19 @@ final class OCRService {
     guard !languages.isEmpty else { return false }
     let supported = VisionOCRWorker.fastRecognitionLanguages
     return languages.allSatisfy { language in
+      supported.contains { $0 == language || $0.hasPrefix(language + "-") }
+    }
+  }
+
+  /// Whether `.fast` reads at least one language the profile asks for. Mixed
+  /// profiles (zh-Hans + en-US) qualify through their Latin subset; the fast
+  /// configuration already drops the languages `.fast` cannot read.
+  private static func fastRecognitionReadsSubset(_ profile: VisionOCRProfile, request: OCRRequest) -> Bool {
+    let languages = profile.recognitionLanguages.isEmpty
+      ? [AppLanguageManager.normalizedLanguageIdentifier(from: request.preferredLanguageIdentifier)].compactMap { $0 }
+      : profile.recognitionLanguages
+    let supported = VisionOCRWorker.fastRecognitionLanguages
+    return languages.contains { language in
       supported.contains { $0 == language || $0.hasPrefix(language + "-") }
     }
   }

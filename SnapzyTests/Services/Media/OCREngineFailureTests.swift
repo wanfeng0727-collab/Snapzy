@@ -47,9 +47,11 @@ final class OCREngineFailureTests: XCTestCase {
     XCTAssertEqual(recognizer.fastCalls, [false, false, true])
   }
 
-  func testEngineFailure_doesNotFallBackToFastForLanguagesFastCannotRead() async {
+  func testEngineFailure_mixedProfileFallsBackToFastSubsetAndStillReportsEngineFailure() async {
     let recognizer = ScriptedRecognizer([.failure(Self.engineError)])
 
+    // vi/ja/zh-Hans profiles also ask for en-US, which `.fast` reads: the subset
+    // is attempted, and when it also fails the engine error is still reported.
     for language in ["vi", "ja", "zh-Hans"] {
       do {
         let result = try await recognize(recognizer, language: language)
@@ -58,7 +60,20 @@ final class OCREngineFailureTests: XCTestCase {
         guard case OCRError.engineUnavailable = error else { return XCTFail("\(language): \(error)") }
       }
     }
-    XCTAssertFalse(recognizer.fastCalls.contains(true), "fast would drop diacritics or misread CJK")
+    XCTAssertTrue(recognizer.fastCalls.contains(true), "fast subset (en-US) is attempted")
+  }
+
+  func testEngineFailure_chineseProfileReadsEnglishTextViaFastSubset() async throws {
+    let recognizer = ScriptedRecognizer([
+      .failure(Self.engineError),
+      .failure(Self.engineError),
+      .success(Self.lines("src/base/paper_stability_model.m", 0.9)),
+    ])
+
+    let result = try await recognize(recognizer, language: "zh-Hans")
+
+    XCTAssertEqual(result.text, "src/base/paper_stability_model.m")
+    XCTAssertEqual(recognizer.fastCalls, [false, false, true])
   }
 
   func testFastRecognitionConfiguration_keepsOnlyLanguagesFastReads() throws {
