@@ -32236,13 +32236,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Auto Mosaic: Redact Same Text"
+            "value": "Auto Mosaic: Click Blocks to Redact"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "自动马赛克：遮蔽相同文字"
+            "value": "自动马赛克：点击小框打码"
           }
         }
       }
@@ -32253,13 +32253,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Drag to pick one target; identical text will be redacted too."
+            "value": "Click a box to redact it; identical text toggles together. Click again to undo."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "拖动框选一个目标，相同文字会一起打码。"
+            "value": "点击小框即可打码，相同文字一起切换；再点一次取消。"
           }
         }
       }
@@ -32270,13 +32270,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Finding identical text..."
+            "value": "Recognizing content blocks..."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在查找相同文字…"
+            "value": "正在识别内容区块…"
           }
         }
       }
@@ -32287,13 +32287,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No identical text found."
+            "value": "No content blocks recognized."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "未找到相同文字。"
+            "value": "未识别到内容区块。"
           }
         }
       }

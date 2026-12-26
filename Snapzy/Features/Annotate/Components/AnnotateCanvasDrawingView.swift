@@ -1626,8 +1626,9 @@ final class DrawingCanvasNSView: NSView, NSMenuItemValidation {
     if state.updateTranslateAreaDrag(from: imagePoint, to: imagePoint) {
       return
     }
-    // Auto mosaic owns the press: the drag picks the target to match.
-    if state.updateAutoMosaicDrag(from: imagePoint, to: imagePoint) {
+    // Auto mosaic owns the press: clicking a recognized block toggles its
+    // redaction (same-text blocks together). No drag selection.
+    if state.handleAutoMosaicClick(at: imagePoint) {
       return
     }
     // Interactive OCR owns the press: drag selects text on the base image, no annotation edits.
@@ -1961,7 +1962,7 @@ final class DrawingCanvasNSView: NSView, NSMenuItemValidation {
     if state.updateTranslateAreaDrag(from: nil, to: imagePoint) {
       return
     }
-    if state.updateAutoMosaicDrag(from: nil, to: imagePoint) {
+    if state.isAutoMosaicPicking {
       return
     }
     if isInteractiveTextGestureActive || state.isInteractiveTextSelectionActive {
@@ -2353,7 +2354,7 @@ final class DrawingCanvasNSView: NSView, NSMenuItemValidation {
     if state.finishTranslateAreaDrag(at: imagePoint) {
       return
     }
-    if state.finishAutoMosaicDrag(at: imagePoint) {
+    if state.isAutoMosaicPicking {
       return
     }
     if isInteractiveTextGestureActive || state.isInteractiveTextSelectionActive {
@@ -3768,7 +3769,11 @@ final class DrawingCanvasNSView: NSView, NSMenuItemValidation {
 
     // Cut out always draws a full-crossing strip, and Translate Area draws a
     // marquee — crosshair everywhere, no annotation affordances.
-    if state.selectedTool == .cutOut || state.isTranslateAreaSelecting || state.isAutoMosaicPicking {
+    if state.isAutoMosaicPicking {
+      NSCursor.pointingHand.set()
+      return
+    }
+    if state.selectedTool == .cutOut || state.isTranslateAreaSelecting {
       NSCursor.crosshair.set()
       return
     }

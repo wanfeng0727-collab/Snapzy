@@ -636,13 +636,12 @@ private struct InlineAreaAnnotateRootView: View {
         .clipped()
       }
 
-      // Translate Area marquee while picking the area to translate.
+      // Auto mosaic content blocks: click a box to redact it.
       if session.state.isAutoMosaicPicking {
-        AnnotateTranslateAreaSelectionView(
+        AnnotateAutoMosaicBlocksView(
           state: session.state,
           scale: displayScale,
-          canvasBounds: CGRect(origin: .zero, size: imageSize),
-          usesAutoMosaicDraft: true
+          canvasBounds: CGRect(origin: .zero, size: imageSize)
         )
         .frame(width: rect.width, height: rect.height)
         .clipped()

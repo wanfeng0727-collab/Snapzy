@@ -246,11 +246,16 @@ final class AnnotateState: ObservableObject {
   @Published var cutoutErrorMessage: String?
   private var activeCutoutOperationID: UUID?
   @Published private(set) var isSensitiveRedactionScanning: Bool = false
-  /// Auto mosaic: the canvas is waiting for a drag that picks the target.
+  /// Auto mosaic block mode (CUT-style): OCR blocks are shown on the canvas;
+  /// clicking a block redacts it (and every same-text block), clicking again
+  /// unredacts. No manual drag selection.
   @Published var isAutoMosaicPicking: Bool = false
-  /// Live marquee while picking an auto-mosaic target (annotate space).
-  @Published var autoMosaicDraft: CGRect?
-  private var autoMosaicDragStart: CGPoint?
+  /// Recognized content blocks, annotate space. Empty while scanning.
+  @Published var autoMosaicBlocks: [AnnotateAutoMosaicBlock] = []
+  /// Blocks currently redacted in this session, and their blur annotations.
+  @Published var autoMosaicRedactedBlockIDs: Set<UUID> = []
+  private var autoMosaicAnnotationIDs: [UUID: UUID] = [:]
+  private var autoMosaicOperationID: UUID?
   private var activeSensitiveRedactionOperationID: UUID?
   private var sensitiveRedactionToast: AppToastHandle?
   @Published private(set) var isOCRProcessing: Bool = false
@@ -2614,67 +2619,111 @@ final class AnnotateState: ObservableObject {
     }
   }
 
-  /// Auto mosaic: next canvas drag picks one target; every occurrence of the
-  /// same text is redacted in one undo checkpoint (see
-  /// `AnnotateSensitiveRedactionService.detectMatchingTextRegions`).
+  /// Auto mosaic (CUT-style): scan once, show every recognized content
+  /// block as a small outlined box; the user clicks boxes to redact them.
   func beginAutoMosaicPicking() {
-    guard hasImage, !isSensitiveRedactionScanning else { return }
+    guard hasImage, !isSensitiveRedactionScanning, !isAutoMosaicPicking else { return }
+    guard let image = effectiveSourceImage else {
+      showSensitiveRedactionToast(message: L10n.AnnotateUI.autoRedactionImageUnavailable, style: .warning)
+      return
+    }
     if editingTextAnnotationId != nil {
       commitTextEditing()
     }
     setSelectedAnnotationIds([])
-    autoMosaicDraft = nil
-    autoMosaicDragStart = nil
+    autoMosaicBlocks = []
+    autoMosaicRedactedBlockIDs = []
+    autoMosaicAnnotationIDs = [:]
     isAutoMosaicPicking = true
-    showSensitiveRedactionToast(message: L10n.AnnotateUI.autoMosaicPickTarget, style: .info)
-  }
-
-  func cancelAutoMosaicPicking() {
-    isAutoMosaicPicking = false
-    autoMosaicDraft = nil
-    autoMosaicDragStart = nil
-  }
-
-  /// Canvas drag, in annotate space. Returns false when not picking.
-  @discardableResult
-  func updateAutoMosaicDrag(from start: CGPoint?, to point: CGPoint) -> Bool {
-    guard isAutoMosaicPicking else { return false }
-    if let start {
-      autoMosaicDragStart = start
-    }
-    guard let origin = autoMosaicDragStart else { return true }
-    autoMosaicDraft = CGRect(
-      x: min(origin.x, point.x),
-      y: min(origin.y, point.y),
-      width: abs(point.x - origin.x),
-      height: abs(point.y - origin.y)
-    ).intersection(sourceImageBounds)
-    return true
-  }
-
-  /// Ends the drag: a real area scans for the same text; a click keeps picking.
-  @discardableResult
-  func finishAutoMosaicDrag(at point: CGPoint) -> Bool {
-    guard isAutoMosaicPicking else { return false }
-    updateAutoMosaicDrag(from: nil, to: point)
-    let area = autoMosaicDraft ?? .null
-    autoMosaicDragStart = nil
-    guard !area.isNull, area.width >= 8, area.height >= 8 else {
-      autoMosaicDraft = nil
-      return true
-    }
-    cancelAutoMosaicPicking()
+    let operationID = UUID()
+    autoMosaicOperationID = operationID
+    isSensitiveRedactionScanning = true
+    sensitiveRedactionToast = AppToastManager.shared.show(
+      message: L10n.AnnotateUI.autoMosaicScanning,
+      style: .info, duration: nil, variant: .compact, iconMode: .spinner
+    )
     let preferredLanguageIdentifier = AppLanguageManager.shared.activeOCRLanguageIdentifier
-    runAutoRedactionScan(
-      scanningMessage: L10n.AnnotateUI.autoMosaicScanning,
-      noMatchesMessage: L10n.AnnotateUI.autoMosaicNoMatches,
-      logName: "Auto mosaic scan"
-    ) { image in
-      try await AnnotateSensitiveRedactionService.shared.detectMatchingTextRegions(
-        in: image,
-        targetBounds: area,
-        preferredLanguageIdentifier: preferredLanguageIdentifier
-      )
+    Task {
+      do {
+        let blocks = try await AnnotateSensitiveRedactionService.shared.detectAutoMosaicBlocks(
+          in: image, preferredLanguageIdentifier: preferredLanguageIdentifier
+        )
+        guard autoMosaicOperationID == operationID, isAutoMosaicPicking else { return }
+        autoMosaicOperationID = nil
+        isSensitiveRedactionScanning = false
+        autoMosaicBlocks = blocks
+        if blocks.isEmpty {
+          updateSensitiveRedactionToast(message: L10n.AnnotateUI.autoMosaicNoMatches, style: .warning)
+          cancelAutoMosaicPicking()
+        } else {
+          updateSensitiveRedactionToast(message: L10n.AnnotateUI.autoMosaicPickTarget, style: .info)
+        }
+      } catch {
+        guard autoMosaicOperationID == operationID else { return }
+        autoMosaicOperationID = nil
+        isSensitiveRedactionScanning = false
+        let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        updateSensitiveRedactionToast(message: message, style: .error)
+        cancelAutoMosaicPicking()
+      }
+    }
+  }
+
+  /// Exits block mode and removes the overlay; blur annotations stay.
+  func cancelAutoMosaicPicking() {
+    if autoMosaicOperationID != nil {
+      isSensitiveRedactionScanning = false
+      if let toast = sensitiveRedactionToast {
+        AppToastManager.shared.dismiss(toast)
+        sensitiveRedactionToast = nil
+      }
+    }
+    isAutoMosaicPicking = false
+    autoMosaicBlocks = []
+    autoMosaicRedactedBlockIDs = []
+    autoMosaicAnnotationIDs = [:]
+    autoMosaicOperationID = nil
+  }
+
+  /// Canvas click in block mode (annotate space). Toggles the clicked block
+  /// and every same-text block together (CUT synchronous operation).
+  /// Returns false when not in block mode.
+  @discardableResult
+  func handleAutoMosaicClick(at point: CGPoint) -> Bool {
+    guard isAutoMosaicPicking else { return false }
+    // Smallest block under the point wins (words sit inside line bounds).
+    let hit = autoMosaicBlocks
+      .filter { $0.bounds.insetBy(dx: -3, dy: -3).contains(point) }
+      .min { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
+    guard let hit else { return true }
+    let group = autoMosaicBlocks.filter { $0.normalizedText == hit.normalizedText }
+    if autoMosaicRedactedBlockIDs.contains(hit.id) {
+      let annotationIDs = Set(group.compactMap { autoMosaicAnnotationIDs[$0.id] })
+      if !annotationIDs.isEmpty {
+        saveState()
+        removeAnnotationsWithoutUndo(annotationIDs)
+      }
+      for block in group {
+        autoMosaicRedactedBlockIDs.remove(block.id)
+        autoMosaicAnnotationIDs[block.id] = nil
+      }
+    } else {
+      let pending = group.filter { !autoMosaicRedactedBlockIDs.contains($0.id) }
+      guard !pending.isEmpty else { return true }
+      saveState()
+      let blurProperties = annotationCreationProperties(for: .blur)
+      let redactionBlurType = blurType
+      for block in pending {
+        let bounds = block.bounds.standardized.intersection(sourceImageBounds).standardized
+        guard !bounds.isEmpty else { continue }
+        let item = AnnotationItem(
+          type: .blur(redactionBlurType), bounds: bounds, properties: blurProperties
+        )
+        annotations.append(item)
+        autoMosaicAnnotationIDs[block.id] = item.id
+        autoMosaicRedactedBlockIDs.insert(block.id)
+      }
+      hasUnsavedChanges = true
     }
     return true
   }

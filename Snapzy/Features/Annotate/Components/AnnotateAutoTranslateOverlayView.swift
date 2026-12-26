@@ -223,17 +223,15 @@ struct AnnotateTranslateAreaSelectionView: View {
   @ObservedObject var state: AnnotateState
   let scale: CGFloat
   let canvasBounds: CGRect
-  /// Marquee source; defaults to the Translate Area draft. Auto mosaic
-  /// passes its own draft to reuse the same veil + rim.
+  /// Marquee source; defaults to the Translate Area draft.
   var draftOverride: CGRect? = nil
-  var usesAutoMosaicDraft: Bool = false
 
   @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     GeometryReader { proxy in
       let full = CGRect(origin: .zero, size: proxy.size)
-      let area = (usesAutoMosaicDraft ? state.autoMosaicDraft : (draftOverride ?? state.translateAreaDraft)).map(displayRect)?.intersection(full)
+      let area = (draftOverride ?? state.translateAreaDraft).map(displayRect)?.intersection(full)
       ZStack(alignment: .topLeading) {
         Canvas { context, _ in
           var veil = Path(full)
@@ -250,7 +248,7 @@ struct AnnotateTranslateAreaSelectionView: View {
             .frame(width: area.width, height: area.height)
             .offset(x: area.minX, y: area.minY)
 
-          if let draft = usesAutoMosaicDraft ? state.autoMosaicDraft : (draftOverride ?? state.translateAreaDraft) {
+          if let draft = draftOverride ?? state.translateAreaDraft {
             Text("\(Int(draft.width.rounded())) × \(Int(draft.height.rounded()))")
               .font(.system(size: 10, weight: .semibold).monospacedDigit())
               .foregroundStyle(.white)
@@ -467,5 +465,43 @@ private struct AnnotateAppleTranslationTaskView: View {
     } else {
       configuration = next
     }
+  }
+}
+
+// MARK: - Auto mosaic blocks
+
+/// CUT-style auto mosaic: every recognized content block is a small outlined
+/// box; click a box to redact it (same-text boxes toggle together), click
+/// again to unredact. Redacted boxes show filled with a check tint.
+struct AnnotateAutoMosaicBlocksView: View {
+  @ObservedObject var state: AnnotateState
+  let scale: CGFloat
+  let canvasBounds: CGRect
+
+  var body: some View {
+    Canvas { context, _ in
+      for block in state.autoMosaicBlocks {
+        let rect = displayRect(block.bounds)
+        guard rect.width > 1, rect.height > 1 else { continue }
+        let shape = Path(roundedRect: rect, cornerRadius: 3, style: .continuous)
+        if state.autoMosaicRedactedBlockIDs.contains(block.id) {
+          context.fill(shape, with: .color(.red.opacity(0.18)))
+          context.stroke(shape, with: .color(.red.opacity(0.9)), lineWidth: 1.5)
+        } else {
+          context.fill(shape, with: .color(Color.accentColor.opacity(0.08)))
+          context.stroke(shape, with: .color(Color.accentColor.opacity(0.85)), lineWidth: 1)
+        }
+      }
+    }
+    .allowsHitTesting(false)
+  }
+
+  private func displayRect(_ rect: CGRect) -> CGRect {
+    CGRect(
+      x: (rect.minX - canvasBounds.minX) * scale,
+      y: (canvasBounds.maxY - rect.maxY) * scale,
+      width: rect.width * scale,
+      height: rect.height * scale
+    )
   }
 }

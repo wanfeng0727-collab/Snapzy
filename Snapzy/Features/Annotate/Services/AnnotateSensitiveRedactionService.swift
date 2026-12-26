@@ -61,6 +61,20 @@ struct AnnotateSensitiveRedactionResult: Equatable, Sendable {
   }
 }
 
+/// One auto-mosaic content block (CUT-style): OCR found it, the user clicks
+/// it to redact. Bounds are in annotate space (bottom-left origin).
+struct AnnotateAutoMosaicBlock: Equatable, Identifiable, Sendable {
+  let id: UUID
+  let text: String
+  let bounds: CGRect
+  let confidence: Float
+
+  /// Same-text grouping key for synchronous redact/unredact.
+  var normalizedText: String {
+    text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  }
+}
+
 struct AnnotateSensitiveOCRLine: Equatable, Sendable {
   let text: String
   let bounds: CGRect
@@ -355,6 +369,70 @@ final class AnnotateSensitiveRedactionService {
       targetAnnotate: target,
       imageSize: imageSize
     )
+  }
+
+  /// Auto mosaic blocks: OCR the whole image and split every line into
+  /// word blocks (line block when a line has no word breaks, e.g. CJK).
+  /// No user drag: blocks appear automatically, clicks redact them.
+  func detectAutoMosaicBlocks(
+    in image: NSImage,
+    preferredLanguageIdentifier: String? = nil
+  ) async throws -> [AnnotateAutoMosaicBlock] {
+    let (cgImage, imageSize) = try Self.cgImageAndSize(of: image)
+    let observations = try await Self.recognizeText(
+      in: cgImage, preferredLanguageIdentifier: preferredLanguageIdentifier
+    )
+    return Self.autoMosaicBlocks(from: observations, imageSize: imageSize)
+  }
+
+  /// Pure block building over OCR observations (top-left analysis space in,
+  /// annotate-space blocks out), split out for tests.
+  static func autoMosaicBlocks(
+    from observations: [VNRecognizedTextObservation],
+    imageSize: CGSize
+  ) -> [AnnotateAutoMosaicBlock] {
+    let wordRegex = try? NSRegularExpression(pattern: "\\S+")
+    var blocks: [AnnotateAutoMosaicBlock] = []
+    for observation in observations {
+      guard let candidate = observation.topCandidates(1).first else { continue }
+      let text = candidate.string
+      let lineRect = imageRect(fromVisionBoundingBox: observation.boundingBox, imageSize: imageSize)
+      let nsText = text as NSString
+      let wordRanges = wordRegex?.matches(
+        in: text, range: NSRange(location: 0, length: nsText.length)
+      ).map(\.range) ?? []
+      // No word breaks (single token / CJK line): the whole line is one block.
+      let ranges = wordRanges.isEmpty
+        ? [NSRange(location: 0, length: nsText.length)] : wordRanges
+      for range in ranges {
+        let word = nsText.substring(with: range)
+        guard !word.isEmpty else { continue }
+        let topLeft: CGRect
+        if range.length == nsText.length {
+          topLeft = lineRect
+        } else if let swiftRange = Range(range, in: text),
+                  let box = try? candidate.boundingBox(for: swiftRange) {
+          topLeft = validatedMatchRect(
+            imageRect(fromVisionBoundingBox: box.boundingBox, imageSize: imageSize),
+            lineRect: lineRect, range: range, text: text
+          )
+        } else {
+          topLeft = validatedMatchRect(.null, lineRect: lineRect, range: range, text: text)
+        }
+        let padded = paddedClampedRect(topLeft, imageSize: imageSize)
+        guard padded.width >= 2, padded.height >= 2 else { continue }
+        blocks.append(AnnotateAutoMosaicBlock(
+          id: UUID(),
+          text: word,
+          bounds: CGRect(
+            x: padded.minX, y: imageSize.height - padded.maxY,
+            width: padded.width, height: padded.height
+          ).standardized,
+          confidence: observation.confidence
+        ))
+      }
+    }
+    return blocks
   }
 
   private static func cgImageAndSize(of image: NSImage) throws -> (CGImage, CGSize) {

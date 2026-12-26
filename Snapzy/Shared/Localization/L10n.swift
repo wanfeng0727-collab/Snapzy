@@ -6611,23 +6611,23 @@ nonisolated enum L10n {
     )
     static let autoMosaic = string(
       "annotate.auto-mosaic",
-      defaultValue: "Auto Mosaic: Redact Same Text",
-      comment: "Tooltip for auto mosaic, which redacts every occurrence of the picked target's text"
+      defaultValue: "Auto Mosaic: Click Blocks to Redact",
+      comment: "Tooltip for auto mosaic, which shows recognized blocks to click-redact"
     )
     static let autoMosaicPickTarget = string(
       "annotate.auto-mosaic-pick-target",
-      defaultValue: "Drag to pick one target; identical text will be redacted too.",
-      comment: "Toast prompting the user to drag-select an auto-mosaic target"
+      defaultValue: "Click a box to redact it; identical text toggles together. Click again to undo.",
+      comment: "Toast explaining auto-mosaic block clicking"
     )
     static let autoMosaicScanning = string(
       "annotate.auto-mosaic-scanning",
-      defaultValue: "Finding identical text...",
-      comment: "Toast shown while auto mosaic scans for identical text"
+      defaultValue: "Recognizing content blocks...",
+      comment: "Toast shown while auto mosaic recognizes content blocks"
     )
     static let autoMosaicNoMatches = string(
       "annotate.auto-mosaic-no-matches",
-      defaultValue: "No identical text found.",
-      comment: "Toast shown when auto mosaic finds no identical text"
+      defaultValue: "No content blocks recognized.",
+      comment: "Toast shown when auto mosaic recognizes no blocks"
     )
     static let autoMosaicNoTextInTarget = string(
       "annotate.auto-mosaic-no-text-in-target",

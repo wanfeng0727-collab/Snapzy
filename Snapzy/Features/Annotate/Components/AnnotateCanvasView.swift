@@ -448,13 +448,12 @@ struct AnnotateCanvasView: View {
         .offset(x: offset.x, y: offset.y)
       }
 
-      // Auto mosaic marquee while picking the target to match.
+      // Auto mosaic content blocks: click a box to redact it.
       if state.isAutoMosaicPicking {
-        AnnotateTranslateAreaSelectionView(
+        AnnotateAutoMosaicBlocksView(
           state: state,
           scale: scale,
-          canvasBounds: foregroundBounds,
-          usesAutoMosaicDraft: true
+          canvasBounds: foregroundBounds
         )
         .frame(width: foregroundWidth, height: foregroundHeight)
         .clipped()
