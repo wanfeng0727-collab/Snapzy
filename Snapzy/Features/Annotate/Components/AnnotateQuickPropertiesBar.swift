@@ -1547,6 +1547,8 @@ private struct QuickStrokeWidthControl: View {
         )
         .frame(width: sliderWidth)
         .controlSize(.small)
+        .help(title)
+        .accessibilityLabel(title)
 
         Text(displayText)
           .font(Typography.labelSmall)
@@ -1574,6 +1576,8 @@ private struct QuickTextFontSizeControl: View {
         Slider(value: $value.stepped(by: 1, in: 12 ... 72), in: 12 ... 72)
           .frame(width: sliderWidth)
           .controlSize(.small)
+          .help(L10n.Common.size)
+          .accessibilityLabel(L10n.Common.size)
 
         Text("\(Int(value))pt")
           .font(Typography.labelSmall)
@@ -1848,6 +1852,8 @@ private struct QuickWatermarkOpacityControl: View {
         Slider(value: $value.stepped(by: 0.01, in: 0.05 ... 0.65), in: 0.05 ... 0.65)
           .frame(width: sliderWidth)
           .controlSize(.small)
+          .help(L10n.AnnotateUI.watermarkOpacity)
+          .accessibilityLabel(L10n.AnnotateUI.watermarkOpacity)
 
         Text("\(Int((value * 100).rounded()))%")
           .font(Typography.labelSmall)
@@ -1875,6 +1881,8 @@ private struct QuickSpotlightOpacityControl: View {
         Slider(value: $value.stepped(by: 0.01, in: 0.1 ... 0.9), in: 0.1 ... 0.9)
           .frame(width: sliderWidth)
           .controlSize(.small)
+          .help(L10n.AnnotateUI.spotlightOpacity)
+          .accessibilityLabel(L10n.AnnotateUI.spotlightOpacity)
 
         Text("\(Int((value * 100).rounded()))%")
           .font(Typography.labelSmall)
@@ -1902,6 +1910,8 @@ private struct QuickWatermarkRotationControl: View {
         Slider(value: $value.stepped(by: 1, in: -45 ... 45), in: -45 ... 45)
           .frame(width: sliderWidth)
           .controlSize(.small)
+          .help(L10n.Common.rotation)
+          .accessibilityLabel(L10n.Common.rotation)
 
         Text("\(Int(value.rounded()))deg")
           .font(Typography.labelSmall)
@@ -1993,6 +2003,8 @@ private struct QuickCornerRadiusControl: View {
         Slider(value: $value.stepped(by: 1, in: 0 ... 60), in: 0 ... 60)
           .frame(width: sliderWidth)
           .controlSize(.small)
+          .help(L10n.Common.corners)
+          .accessibilityLabel(L10n.Common.corners)
 
         Text("\(Int(value))")
           .font(Typography.labelSmall)

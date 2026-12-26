@@ -171,6 +171,8 @@ struct CropRatioButton: View {
         )
     }
     .buttonStyle(.plain)
+    .help(displayName)
+    .accessibilityLabel(displayName)
   }
 
   private var displayName: String {

@@ -354,6 +354,7 @@ private struct InlineAreaAnnotateRootView: View {
   @State private var activeResizeHandle: InlineAreaResizeHandle?
   @State private var cursorIndicatorPoint: CGPoint?
   @State private var propertiesContentWidth: CGFloat = 0
+  @StateObject private var hoverTooltipCenter = InlineHoverTooltipCenter()
   @State private var intelligenceDockWidth: CGFloat = 0
   /// Viewport point where a gesture began on a hovered window, while it's still ambiguous
   /// whether this will resolve as a click (select the window) or a drag (manual region
@@ -440,7 +441,11 @@ private struct InlineAreaAnnotateRootView: View {
           // `InlineAreaMagnifierHostView` as a CALayer (`crosshairProxyLayer`), in the same
           // update as the coordinate bubble — not as a SwiftUI view here.
         }
+        if let tooltip = hoverTooltipCenter.item {
+          inlineHoverTooltipView(tooltip, containerSize: geometry.size)
+        }
       }
+      .environment(\.inlineHoverTooltipCenter, hoverTooltipCenter)
       .coordinateSpace(name: InlineAreaCoordinateSpace.root)
       .onContinuousHover(coordinateSpace: .named(InlineAreaCoordinateSpace.root)) { phase in
         switch phase {
@@ -493,6 +498,39 @@ private struct InlineAreaAnnotateRootView: View {
         session.updateHoveredWindow(atScreenPoint: screenPoint(fromDesktopPoint: session.currentDesktopMouseLocation))
       }
     }
+  }
+
+  /// Self-drawn hover tooltip. The overlay panel is non-activating, so AppKit/SwiftUI
+  /// `.help()` tooltips never appear while another app is frontmost; the deck and
+  /// properties bar therefore report hovers to `hoverTooltipCenter` instead.
+  private func inlineHoverTooltipView(
+    _ tooltip: InlineHoverTooltipCenter.Item,
+    containerSize: CGSize
+  ) -> some View {
+    let estimatedWidth = min(340, CGFloat(tooltip.text.count) * 7 + 20)
+    let centerX = min(
+      max(tooltip.anchor.midX, estimatedWidth / 2 + 8),
+      max(estimatedWidth / 2 + 8, containerSize.width - estimatedWidth / 2 - 8)
+    )
+    let showsAbove = tooltip.anchor.minY > 48
+    let centerY = showsAbove ? tooltip.anchor.minY - 18 : tooltip.anchor.maxY + 18
+    return Text(tooltip.text)
+      .font(.system(size: 11, weight: .medium))
+      .foregroundColor(.white)
+      .lineLimit(2)
+      .multilineTextAlignment(.center)
+      .padding(.horizontal, 8)
+      .padding(.vertical, 4)
+      .frame(maxWidth: 340)
+      .background(
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+          .fill(Color.black.opacity(0.85))
+      )
+      .fixedSize(horizontal: false, vertical: true)
+      .position(x: centerX, y: centerY)
+      .allowsHitTesting(false)
+      .transition(.opacity)
+      .zIndex(100)
   }
 
   private var selectionGesture: some Gesture {
@@ -991,6 +1029,97 @@ private struct InlineAreaAnnotateRootView: View {
 
 private enum InlineAreaCoordinateSpace {
   static let root = "inline-area-annotate-root"
+}
+
+/// Hover-tooltip state for the inline overlay (see `inlineHoverTooltipView`).
+/// Buttons schedule a tooltip after a short hover delay, mirroring the system
+/// tooltip timing; leaving the button hides it immediately.
+@MainActor
+private final class InlineHoverTooltipCenter: ObservableObject {
+  struct Item: Equatable {
+    let text: String
+    let anchor: CGRect
+  }
+
+  @Published private(set) var item: Item?
+  private var pendingTask: Task<Void, Never>?
+  private var pendingToken = UUID()
+
+  func schedule(text: String, anchor: CGRect) {
+    guard !text.isEmpty, anchor.width > 0, anchor.height > 0 else { return }
+    pendingTask?.cancel()
+    let token = UUID()
+    pendingToken = token
+    pendingTask = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 700_000_000)
+      guard !Task.isCancelled, let self, self.pendingToken == token else { return }
+      withAnimation(.easeOut(duration: 0.12)) {
+        self.item = Item(text: text, anchor: anchor)
+      }
+    }
+  }
+
+  func hide() {
+    pendingTask?.cancel()
+    pendingTask = nil
+    if item != nil {
+      withAnimation(.easeOut(duration: 0.08)) { item = nil }
+    }
+  }
+}
+
+private struct InlineHoverTooltipCenterKey: EnvironmentKey {
+  static let defaultValue: InlineHoverTooltipCenter? = nil
+}
+
+private extension EnvironmentValues {
+  var inlineHoverTooltipCenter: InlineHoverTooltipCenter? {
+    get { self[InlineHoverTooltipCenterKey.self] }
+    set { self[InlineHoverTooltipCenterKey.self] = newValue }
+  }
+}
+
+/// Reports hovers to the overlay's tooltip center. Applied alongside `.help()`
+/// (kept for accessibility and for when Snapzy itself is the active app).
+private struct InlineHoverTooltipModifier: ViewModifier {
+  let text: String
+  @Environment(\.inlineHoverTooltipCenter) private var center
+  @State private var anchorFrame: CGRect = .zero
+  @State private var isHovering = false
+
+  func body(content: Content) -> some View {
+    content
+      .background(
+        GeometryReader { proxy in
+          Color.clear
+            .onAppear { anchorFrame = proxy.frame(in: .named(InlineAreaCoordinateSpace.root)) }
+            .onChange(of: proxy.frame(in: .named(InlineAreaCoordinateSpace.root))) { frame in
+              anchorFrame = frame
+            }
+        }
+      )
+      .onContinuousHover { phase in
+        switch phase {
+        case .active:
+          guard !isHovering else { return }
+          isHovering = true
+          center?.schedule(text: text, anchor: anchorFrame)
+        case .ended:
+          isHovering = false
+          center?.hide()
+        }
+      }
+      .onDisappear {
+        isHovering = false
+        center?.hide()
+      }
+  }
+}
+
+private extension View {
+  func inlineHoverTooltip(_ text: String) -> some View {
+    modifier(InlineHoverTooltipModifier(text: text))
+  }
 }
 
 /// Bridges the shared `AreaSelectionMagnifier` (an AppKit/CALayer component) into this
@@ -2108,6 +2237,7 @@ private struct InlineAreaToolButton: View {
     )
     .frame(width: InlineAreaChrome.controlSize, height: InlineAreaChrome.controlSize)
     .help(tool.displayName)
+    .inlineHoverTooltip(tool.displayName)
     .accessibilityLabel(tool.displayName)
     .accessibilityAddTraits(isToolSelected ? .isSelected : [])
   }
@@ -2128,6 +2258,7 @@ private struct InlineAreaMoveHandle: View {
       )
       .frame(width: InlineAreaChrome.controlSize, height: InlineAreaChrome.controlSize)
       .help(L10n.Common.withShortcut(L10n.AnnotateUI.moveSelection, "Space"))
+      .inlineHoverTooltip(L10n.Common.withShortcut(L10n.AnnotateUI.moveSelection, "Space"))
       .accessibilityLabel(L10n.AnnotateUI.moveSelection)
       .onHover { hovering in
         withAnimation(LiquidGlassTokens.hoverSpring) { isHovering = hovering }
@@ -2161,6 +2292,7 @@ private struct InlineAreaIconButton: View {
     .disabled(!isEnabled)
     .frame(width: InlineAreaChrome.controlSize, height: InlineAreaChrome.controlSize)
     .help(tooltip)
+    .inlineHoverTooltip(tooltip)
     .accessibilityLabel(tooltip)
     .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
@@ -2351,6 +2483,7 @@ private struct InlineAreaPropertiesBar: View {
                 popoverEdge: popoverEdge,
                 usesGlassChrome: false
               )
+              .inlineHoverTooltip(L10n.AnnotateStamp.chooseStamp)
             }
 
             InlineAreaSliderControl(
@@ -2374,6 +2507,7 @@ private struct InlineAreaPropertiesBar: View {
             )
 
             AnnotateStampStyleToggle(state: state)
+              .inlineHoverTooltip(L10n.AnnotateStamp.stickerStyleHelp)
           }
 
           if state.quickPropertiesSupportsWatermark {
@@ -2483,6 +2617,7 @@ private struct InlineAreaColorControl: View {
         }
         .buttonStyle(.plain)
         .help(title)
+        .inlineHoverTooltip(title)
         .popover(isPresented: $showsPopover, arrowEdge: popoverEdge) {
           InlineAreaColorPopover(
             title: title,
@@ -2507,6 +2642,7 @@ private struct InlineAreaColorControl: View {
           }
           .buttonStyle(.plain)
           .help(L10n.Common.favorite)
+          .inlineHoverTooltip(L10n.Common.favorite)
           .annotateColorDraggable(color, sourceFavoriteRole: role)
         }
       }
@@ -3149,6 +3285,7 @@ private struct InlineAreaSegmentedPicker<Item: Identifiable & Equatable>: View {
           }
           .buttonStyle(.plain)
           .help(item[keyPath: tooltip])
+          .inlineHoverTooltip(item[keyPath: tooltip])
         }
       }
     }
@@ -3203,6 +3340,7 @@ private struct InlineAreaAutoRedactControl: View {
     }
     .buttonStyle(.plain)
     .help(help)
+    .inlineHoverTooltip(help)
     .accessibilityLabel(help)
   }
 }
@@ -3223,6 +3361,7 @@ private struct InlineAreaArrowBendControl: View {
       }
       .buttonStyle(.plain)
       .help("\(L10n.AnnotateUI.flipArrowBend): \(bendDirection.displayName)")
+      .inlineHoverTooltip("\(L10n.AnnotateUI.flipArrowBend): \(bendDirection.displayName)")
       .accessibilityLabel(L10n.AnnotateUI.flipArrowBend)
     }
   }
@@ -3245,6 +3384,7 @@ private struct InlineAreaLineStylePicker: View {
           }
           .buttonStyle(.plain)
           .help(style.displayName)
+          .inlineHoverTooltip(style.displayName)
         }
       }
     }
@@ -3276,6 +3416,9 @@ struct InlineAreaSliderControl: View {
         )
         .frame(width: 58)
         .controlSize(.small)
+        .help(title)
+        .inlineHoverTooltip(title)
+        .accessibilityLabel(title)
 
         Text(displayText)
           .font(.system(size: 10, weight: .medium))
@@ -3296,6 +3439,9 @@ private struct InlineAreaTextFieldControl: View {
     InlineAreaPropertyGroup(title: title) {
       TextField("", text: $text)
         .textFieldStyle(.plain)
+        .help(title)
+        .inlineHoverTooltip(title)
+        .accessibilityLabel(title)
         .font(.system(size: 11, weight: .medium))
         .foregroundColor(InlineAreaChrome.primaryText)
         .lineLimit(1)

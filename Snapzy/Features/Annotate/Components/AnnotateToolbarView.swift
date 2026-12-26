@@ -299,11 +299,13 @@ private struct AnnotateToolbarContent: View, Equatable {
         saveAs()
       }
       .buttonStyle(.liquidGlass(emphasis: .secondary, capsule: true))
+      .help(L10n.Common.saveAs)
 
       Button(L10n.Common.done) {
         done()
       }
       .buttonStyle(.liquidGlass(emphasis: .primary, capsule: true))
+      .help(L10n.Common.done)
     }
   }
 
@@ -319,11 +321,13 @@ private struct AnnotateToolbarContent: View, Equatable {
         state.cancelCrop()
       }
       .buttonStyle(.liquidGlass(emphasis: .secondary, capsule: true))
+      .help(L10n.Common.cancel)
 
       Button(L10n.Common.apply) {
         state.confirmCropInteraction()
       }
       .buttonStyle(.liquidGlass(emphasis: .primary, capsule: true))
+      .help(L10n.Common.apply)
     }
   }
 
@@ -333,11 +337,13 @@ private struct AnnotateToolbarContent: View, Equatable {
         state.cancelCutOut()
       }
       .buttonStyle(.liquidGlass(emphasis: .secondary, capsule: true))
+      .help(L10n.Common.cancel)
 
       Button(snapshot.cutOutMode == .remove ? L10n.AnnotateUI.cutOut : L10n.AnnotateUI.cutOutInsert) {
         state.commitCutOut()
       }
       .buttonStyle(.liquidGlass(emphasis: .primary, capsule: true))
+      .help(snapshot.cutOutMode == .remove ? L10n.AnnotateUI.cutOut : L10n.AnnotateUI.cutOutInsert)
       .disabled(!snapshot.hasCutOutPreview)
       .opacity(!snapshot.hasCutOutPreview ? 0.4 : 1)
     }
